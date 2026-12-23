@@ -18,7 +18,7 @@ export default function EvalBar({ score, flipped = false }) {
 
   return (
     <div
-      className="relative w-7 sm:w-8 h-full rounded-[4px] overflow-hidden bg-[#262421] border border-[#1a1917] select-none shrink-0"
+      className="relative w-5 sm:w-7 h-full rounded-[4px] overflow-hidden bg-[#262421] border border-[#1a1917] select-none shrink-0"
       title={`Evaluation: ${score?.display ?? '0.00'}`}
     >
       <div

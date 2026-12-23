@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Search, Upload, Loader2, Sparkles, Globe, FileText } from 'lucide-react';
 import { SAMPLE_GAMES, formatTimeControl } from '../utils';
 
@@ -15,6 +15,15 @@ export default function ImportModal({
   const [fetchedGames, setFetchedGames] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, loading, onClose]);
 
   if (!open) return null;
 

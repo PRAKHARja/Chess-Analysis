@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   User,
@@ -27,14 +27,27 @@ export default function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const wasOpenRef = useRef(false);
+  const mouseDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setError('');
       setMessage('');
       setPassword('');
+      setLoading(false);
     }
-  }, [open, authUser]);
+    wasOpenRef.current = open;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, loading, onClose]);
 
   if (!open) return null;
 
@@ -133,7 +146,15 @@ export default function AuthModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (mouseDownOnBackdropRef.current && e.target === e.currentTarget && !loading) {
+          onClose();
+        }
+        mouseDownOnBackdropRef.current = false;
+      }}
     >
       <div
         className="w-full max-w-md rounded-xl bg-[#262421] border border-[#45423d] shadow-2xl overflow-hidden animate-fade-in-up"

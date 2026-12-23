@@ -11,7 +11,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from daily_report import default_yesterday_str, generate_daily_report
-from db import get_account_settings, init_db
+from db import get_account_settings, init_db, list_all_user_ids
 from engine_service import stockfish
 import main
 
@@ -43,52 +43,58 @@ def _send_windows_toast(title: str, message: str) -> None:
 
 async def run_job(target_date: str | None = None, notify: bool = True) -> dict:
     init_db()
-    settings = get_account_settings()
-    uname = (settings.get("username") or "").strip()
     date_str = target_date or default_yesterday_str()
-
-    # Sync latest Chess.com games first if account is connected
-    if uname:
-        try:
-            await main.perform_chesscom_sync(
-                username=uname,
-                limit=50,
-                mark_new=True,
-                refresh_profile=True,
-            )
-        except Exception as exc:
-            print(f"[DailyReport] Chess.com sync warning: {exc}")
-
-    def _analyze_missing(pgn: str, depth: int, source_url: str | None):
-        return main._run_full_game_analysis_sync(
-            pgn, depth, 3, "chesscom", source_url, lambda _: None
-        )
+    user_ids = list_all_user_ids() or ["local"]
+    last_report = None
 
     try:
-        report = generate_daily_report(
-            report_date=date_str,
-            username=uname,
-            analyze_missing_fn=_analyze_missing,
-            depth=settings.get("defaultDepth", 12),
-        )
+        for uid in user_ids:
+            settings = get_account_settings(user_id=uid)
+            uname = (settings.get("username") or "").strip()
+
+            if uname:
+                try:
+                    await main.perform_chesscom_sync(
+                        username=uname,
+                        limit=50,
+                        mark_new=True,
+                        refresh_profile=True,
+                        user_id=uid,
+                    )
+                except Exception as exc:
+                    print(f"[DailyReport] Chess.com sync warning for {uid}: {exc}")
+
+            def _analyze_missing(pgn: str, depth: int, source_url: str | None, _uid=uid):
+                return main._run_full_game_analysis_sync(
+                    pgn, depth, 3, "chesscom", source_url, lambda _: None, user_id=_uid
+                )
+
+            report = generate_daily_report(
+                report_date=date_str,
+                username=uname,
+                analyze_missing_fn=_analyze_missing,
+                depth=settings.get("defaultDepth", 12),
+                user_id=uid,
+            )
+            last_report = report
+            s = report["summary"]
+            print(f"[DailyReport] ({uid}) Saved report for {report['reportDate']}: {s['games']} games, acc={s['accuracy']}%, blunders={s['blunders']}")
+            print(f"[DailyReport] Markdown saved to: {report.get('markdownPath')}")
     finally:
         stockfish.close()
 
-    s = report["summary"]
-    print(f"[DailyReport] Saved report for {report['reportDate']}: {s['games']} games, acc={s['accuracy']}%, blunders={s['blunders']}")
-    print(f"[DailyReport] Markdown saved to: {report.get('markdownPath')}")
-
-    if notify:
+    if notify and last_report:
+        s = last_report["summary"]
         if s["games"] > 0:
             msg = (
                 f"{s['games']} game(s) · {s['wins']}W/{s['draws']}D/{s['losses']}L · "
                 f"{s['accuracy']}% accuracy · {s['blunders']} blunder(s)"
             )
         else:
-            msg = f"No games played on {report['reportDate']}. Ready for today's session!"
-        _send_windows_toast(f"Morning Chess Report ({report['reportDate']})", msg)
+            msg = f"No games played on {last_report['reportDate']}. Ready for today's session!"
+        _send_windows_toast(f"Morning Chess Report ({last_report['reportDate']})", msg)
 
-    return report
+    return last_report or {}
 
 
 if __name__ == "__main__":

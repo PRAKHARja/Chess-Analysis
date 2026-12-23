@@ -96,16 +96,16 @@ def _compute_records_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _find_chesscom_games_for_day(username: str, start_ts: int, end_ts: int) -> List[Dict[str, Any]]:
+def _find_chesscom_games_for_day(username: str, start_ts: int, end_ts: int, user_id: str = "local") -> List[Dict[str, Any]]:
     init_db()
     with _connect() as conn:
         rows = conn.execute(
             """
             SELECT * FROM chesscom_games
-            WHERE username = ? AND end_time >= ? AND end_time <= ?
+            WHERE user_id = ? AND username = ? AND end_time >= ? AND end_time <= ?
             ORDER BY end_time ASC
             """,
-            (username.strip().lower(), start_ts, end_ts),
+            (user_id, username.strip().lower(), start_ts, end_ts),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -114,6 +114,7 @@ def _extract_day_records_and_baseline(
     report_date: str,
     username: str,
     day_game_ids: List[str],
+    user_id: str = "local",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Collect analyzed game records for the target day AND all prior reviewed games
@@ -129,8 +130,10 @@ def _extract_day_records_and_baseline(
             SELECT id, white, black, result, date, source_url, opening_eco, opening_name,
                    analysis_json, created_at
             FROM games
+            WHERE user_id = ?
             ORDER BY COALESCE(NULLIF(date, ''), created_at) ASC, created_at ASC
-            """
+            """,
+            (user_id,),
         ).fetchall()
 
     day_records: List[Dict[str, Any]] = []
@@ -261,6 +264,7 @@ def generate_daily_report(
     username: Optional[str] = None,
     analyze_missing_fn=None,
     depth: Optional[int] = None,
+    user_id: str = "local",
 ) -> Dict[str, Any]:
     """
     Generate (and save to SQLite + Markdown) the morning coaching report for `report_date`.
@@ -268,7 +272,7 @@ def generate_daily_report(
     games from that day are automatically analyzed with Stockfish 19 first!
     """
     init_db()
-    settings = get_account_settings()
+    settings = get_account_settings(user_id=user_id)
     target_date = report_date or default_yesterday_str()
     start_ts, end_ts, norm_date = _local_day_bounds(target_date)
     uname = (username if username is not None else settings.get("username") or "").strip()
@@ -278,18 +282,18 @@ def generate_daily_report(
     newly_analyzed_count = 0
 
     if uname:
-        cc_games = _find_chesscom_games_for_day(uname, start_ts, end_ts)
+        cc_games = _find_chesscom_games_for_day(uname, start_ts, end_ts, user_id=user_id)
         for cg in cc_games:
             aid = cg.get("analyzed_game_id")
             if not aid and analyze_missing_fn is not None:
                 res = analyze_missing_fn(cg["pgn"], used_depth, cg.get("url"))
                 aid = res["id"]
-                link_chesscom_game_analysis(cg["game_id"], aid)
+                link_chesscom_game_analysis(cg["game_id"], aid, user_id=user_id)
                 newly_analyzed_count += 1
             if aid:
                 day_game_ids.append(aid)
 
-    day_records, prior_records = _extract_day_records_and_baseline(norm_date, uname, day_game_ids)
+    day_records, prior_records = _extract_day_records_and_baseline(norm_date, uname, day_game_ids, user_id=user_id)
     summary = _compute_records_metrics(day_records)
     baseline = _compute_records_metrics(prior_records)
 
@@ -450,5 +454,5 @@ def generate_daily_report(
 
     md_path = _write_markdown_report(report)
     report["markdownPath"] = md_path
-    save_daily_report(report)
+    save_daily_report(report, user_id=user_id)
     return report

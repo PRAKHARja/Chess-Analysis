@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { History, Search, Trash2, Loader2 } from 'lucide-react';
+import { apiFetch } from '../api';
 
 export default function HistoryPanel({ onSelectGame, activeGameId, refreshKey }) {
   const [games, setGames] = useState([]);
@@ -12,7 +13,7 @@ export default function HistoryPanel({ onSelectGame, activeGameId, refreshKey })
       const url = searchVal
         ? `/api/history?search=${encodeURIComponent(searchVal)}`
         : '/api/history';
-      const resp = await fetch(url);
+      const resp = await apiFetch(url);
       const data = await resp.json();
       setGames(data.games || []);
     } catch {
@@ -33,7 +34,7 @@ export default function HistoryPanel({ onSelectGame, activeGameId, refreshKey })
 
   const handleDelete = async (e, id) => {
     e.stopPropagation();
-    await fetch(`/api/history/${id}`, { method: 'DELETE' });
+    await apiFetch(`/api/history/${id}`, { method: 'DELETE' });
     setGames((prev) => prev.filter((g) => g.id !== id));
   };
 

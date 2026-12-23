@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Link2, Loader2, RefreshCw, Sparkles, CheckCircle2, LogOut } from 'lucide-react';
+import { apiFetch } from '../api';
 
 export default function ConnectAccountModal({
   open,
@@ -41,7 +42,7 @@ export default function ConnectAccountModal({
     setLoading(true);
     setError('');
     try {
-      const resp = await fetch('/api/account/connect', {
+      const resp = await apiFetch('/api/account/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -67,7 +68,7 @@ export default function ConnectAccountModal({
     setLoading(true);
     setError('');
     try {
-      const resp = await fetch('/api/account/settings', {
+      const resp = await apiFetch('/api/account/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -91,7 +92,7 @@ export default function ConnectAccountModal({
   const handleDisconnect = async () => {
     setLoading(true);
     try {
-      const resp = await fetch('/api/account/disconnect?clearGames=true', { method: 'POST' });
+      const resp = await apiFetch('/api/account/disconnect?clearGames=true', { method: 'POST' });
       const data = await resp.json();
       onDisconnected?.(data);
       onClose();

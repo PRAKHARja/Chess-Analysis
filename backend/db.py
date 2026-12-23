@@ -2,26 +2,57 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DB_PATH = Path(__file__).resolve().parent / "history.db"
+DB_PATH = Path(os.environ.get("DATABASE_PATH") or (Path(__file__).resolve().parent / "history.db"))
+SESSION_DAYS = 30
 
 
 def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=15)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> List[str]:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return [r["name"] for r in rows]
 
 
 def init_db() -> None:
     with _connect() as conn:
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS games (
                 id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'local',
                 white TEXT NOT NULL,
                 black TEXT NOT NULL,
                 white_elo INTEGER,
@@ -46,20 +77,21 @@ def init_db() -> None:
             """
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_games_created_at ON games(created_at DESC)"
-        )
-        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
+                user_id TEXT NOT NULL DEFAULT 'local',
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY (user_id, key)
             )
             """
         )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS chesscom_games (
-                game_id TEXT PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL DEFAULT 'local',
+                game_id TEXT NOT NULL,
                 username TEXT NOT NULL,
                 url TEXT,
                 white TEXT NOT NULL,
@@ -77,20 +109,16 @@ def init_db() -> None:
                 pgn TEXT NOT NULL,
                 analyzed_game_id TEXT,
                 is_new INTEGER DEFAULT 0,
-                synced_at TEXT NOT NULL
+                synced_at TEXT NOT NULL,
+                UNIQUE(user_id, game_id)
             )
             """
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_cc_games_end_time ON chesscom_games(end_time DESC)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_cc_games_username ON chesscom_games(username)"
-        )
-        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS daily_reports (
-                report_date TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'local',
+                report_date TEXT NOT NULL,
                 username TEXT,
                 games_count INTEGER DEFAULT 0,
                 wins INTEGER DEFAULT 0,
@@ -102,18 +130,237 @@ def init_db() -> None:
                 mistakes INTEGER DEFAULT 0,
                 misses INTEGER DEFAULT 0,
                 report_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, report_date)
             )
             """
+        )
+
+        # ---- Safe schema migrations from single-user tables ----
+        if "user_id" not in _table_columns(conn, "games"):
+            conn.execute("ALTER TABLE games ADD COLUMN user_id TEXT NOT NULL DEFAULT 'local'")
+
+        if "user_id" not in _table_columns(conn, "settings"):
+            conn.execute(
+                """
+                CREATE TABLE settings_v2 (
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    PRIMARY KEY (user_id, key)
+                )
+                """
+            )
+            conn.execute("INSERT OR IGNORE INTO settings_v2 (user_id, key, value) SELECT 'local', key, value FROM settings")
+            conn.execute("DROP TABLE settings")
+            conn.execute("ALTER TABLE settings_v2 RENAME TO settings")
+
+        if "user_id" not in _table_columns(conn, "chesscom_games"):
+            conn.execute(
+                """
+                CREATE TABLE chesscom_games_v2 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    game_id TEXT NOT NULL,
+                    username TEXT NOT NULL,
+                    url TEXT,
+                    white TEXT NOT NULL,
+                    black TEXT NOT NULL,
+                    white_elo INTEGER,
+                    black_elo INTEGER,
+                    result TEXT,
+                    date TEXT,
+                    end_time INTEGER DEFAULT 0,
+                    time_class TEXT,
+                    time_control TEXT,
+                    opening TEXT,
+                    user_color TEXT,
+                    user_outcome TEXT,
+                    pgn TEXT NOT NULL,
+                    analyzed_game_id TEXT,
+                    is_new INTEGER DEFAULT 0,
+                    synced_at TEXT NOT NULL,
+                    UNIQUE(user_id, game_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO chesscom_games_v2 (
+                    user_id, game_id, username, url, white, black, white_elo, black_elo,
+                    result, date, end_time, time_class, time_control, opening,
+                    user_color, user_outcome, pgn, analyzed_game_id, is_new, synced_at
+                )
+                SELECT 'local', game_id, username, url, white, black, white_elo, black_elo,
+                       result, date, end_time, time_class, time_control, opening,
+                       user_color, user_outcome, pgn, analyzed_game_id, is_new, synced_at
+                FROM chesscom_games
+                """
+            )
+            conn.execute("DROP TABLE chesscom_games")
+            conn.execute("ALTER TABLE chesscom_games_v2 RENAME TO chesscom_games")
+
+        if "user_id" not in _table_columns(conn, "daily_reports"):
+            conn.execute(
+                """
+                CREATE TABLE daily_reports_v2 (
+                    user_id TEXT NOT NULL DEFAULT 'local',
+                    report_date TEXT NOT NULL,
+                    username TEXT,
+                    games_count INTEGER DEFAULT 0,
+                    wins INTEGER DEFAULT 0,
+                    draws INTEGER DEFAULT 0,
+                    losses INTEGER DEFAULT 0,
+                    accuracy REAL,
+                    prev_accuracy REAL,
+                    blunders INTEGER DEFAULT 0,
+                    mistakes INTEGER DEFAULT 0,
+                    misses INTEGER DEFAULT 0,
+                    report_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, report_date)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO daily_reports_v2 (
+                    user_id, report_date, username, games_count, wins, draws, losses,
+                    accuracy, prev_accuracy, blunders, mistakes, misses, report_json, created_at
+                )
+                SELECT 'local', report_date, username, games_count, wins, draws, losses,
+                       accuracy, prev_accuracy, blunders, mistakes, misses, report_json, created_at
+                FROM daily_reports
+                """
+            )
+            conn.execute("DROP TABLE daily_reports")
+            conn.execute("ALTER TABLE daily_reports_v2 RENAME TO daily_reports")
+
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_games_user_created ON games(user_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cc_games_user_time ON chesscom_games(user_id, end_time DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+        conn.commit()
+
+
+# ---- User & Session helpers ----
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_user(email: str, display_name: str, password_hash: str) -> Dict[str, Any]:
+    init_db()
+    uid = uuid.uuid4().hex[:16]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            (uid, email.strip().lower(), display_name.strip(), password_hash, now_iso),
+        )
+        conn.commit()
+    return {"id": uid, "email": email.strip().lower(), "displayName": display_name.strip(), "createdAt": now_iso}
+
+
+def get_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE email = ?", (email.strip().lower(),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT id, email, display_name, created_at FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "displayName": row["display_name"],
+        "createdAt": row["created_at"],
+    }
+
+
+def list_all_user_ids() -> List[str]:
+    init_db()
+    with _connect() as conn:
+        rows = conn.execute("SELECT DISTINCT user_id FROM settings WHERE key = 'chesscom_username'").fetchall()
+    return [r["user_id"] for r in rows]
+
+
+def create_session(user_id: str, token: str) -> None:
+    init_db()
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(days=SESSION_DAYS)
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+            (_hash_token(token), user_id, exp.isoformat(), now.isoformat()),
         )
         conn.commit()
 
 
-# ---- Settings helpers ----
-def get_setting(key: str, default: Any = None) -> Any:
+def get_user_by_session_token(token: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    th = _hash_token(token)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT u.id, u.email, u.display_name, u.created_at, s.expires_at
+            FROM sessions s
+            JOIN users u ON s.user_id = u.id
+            WHERE s.token_hash = ?
+            """,
+            (th,),
+        ).fetchone()
+        if not row:
+            return None
+        if row["expires_at"] < now_iso:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
+            conn.commit()
+            return None
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "displayName": row["display_name"],
+        "createdAt": row["created_at"],
+    }
+
+
+def delete_session(token: str) -> None:
     init_db()
     with _connect() as conn:
-        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash_token(token),))
+        conn.commit()
+
+
+def migrate_local_data_to_user(user_id: str) -> None:
+    """Only migrate guest ('local') records into the very first registered account if user has no data yet."""
+    init_db()
+    with _connect() as conn:
+        cnt = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        if cnt != 1:
+            return
+        conn.execute("UPDATE games SET user_id = ? WHERE user_id = 'local'", (user_id,))
+        conn.execute("UPDATE OR IGNORE settings SET user_id = ? WHERE user_id = 'local'", (user_id,))
+        conn.execute("DELETE FROM settings WHERE user_id = 'local'")
+        conn.execute("UPDATE OR IGNORE chesscom_games SET user_id = ? WHERE user_id = 'local'", (user_id,))
+        conn.execute("DELETE FROM chesscom_games WHERE user_id = 'local'")
+        conn.execute("UPDATE OR IGNORE daily_reports SET user_id = ? WHERE user_id = 'local'", (user_id,))
+        conn.execute("DELETE FROM daily_reports WHERE user_id = 'local'")
+        conn.commit()
+
+
+# ---- Settings helpers ----
+def get_setting(key: str, default: Any = None, user_id: str = "local") -> Any:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE user_id = ? AND key = ?", (user_id, key)
+        ).fetchone()
     if not row:
         return default
     try:
@@ -122,43 +369,49 @@ def get_setting(key: str, default: Any = None) -> Any:
         return row["value"]
 
 
-def set_setting(key: str, value: Any) -> None:
+def set_setting(key: str, value: Any, user_id: str = "local") -> None:
     init_db()
     with _connect() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-            (key, json.dumps(value)),
+            "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, ?, ?)",
+            (user_id, key, json.dumps(value)),
         )
         conn.commit()
 
 
-def delete_setting(key: str) -> None:
+def delete_setting(key: str, user_id: str = "local") -> None:
     init_db()
     with _connect() as conn:
-        conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+        conn.execute("DELETE FROM settings WHERE user_id = ? AND key = ?", (user_id, key))
         conn.commit()
 
 
-def get_account_settings() -> Dict[str, Any]:
+def get_account_settings(user_id: str = "local") -> Dict[str, Any]:
     return {
-        "username": get_setting("chesscom_username", ""),
-        "autoSync": bool(get_setting("chesscom_auto_sync", True)),
-        "autoAnalyze": bool(get_setting("chesscom_auto_analyze", False)),
-        "syncIntervalSec": int(get_setting("chesscom_sync_interval", 60)),
-        "defaultDepth": int(get_setting("chesscom_default_depth", 12)),
-        "lastSyncedAt": get_setting("chesscom_last_synced_at", None),
-        "profile": get_setting("chesscom_profile", None),
-        "stats": get_setting("chesscom_stats", None),
+        "username": get_setting("chesscom_username", "", user_id=user_id),
+        "autoSync": bool(get_setting("chesscom_auto_sync", True, user_id=user_id)),
+        "autoAnalyze": bool(get_setting("chesscom_auto_analyze", False, user_id=user_id)),
+        "syncIntervalSec": int(get_setting("chesscom_sync_interval", 60, user_id=user_id)),
+        "defaultDepth": int(get_setting("chesscom_default_depth", 12, user_id=user_id)),
+        "lastSyncedAt": get_setting("chesscom_last_synced_at", None, user_id=user_id),
+        "profile": get_setting("chesscom_profile", None, user_id=user_id),
+        "stats": get_setting("chesscom_stats", None, user_id=user_id),
     }
 
 
 # ---- Analyzed games history ----
-def make_game_id(pgn: str, depth: int) -> str:
-    digest = hashlib.sha256(f"{pgn.strip()}::d={depth}".encode("utf-8")).hexdigest()
+def make_game_id(pgn: str, depth: int, user_id: str = "local") -> str:
+    prefix = "" if user_id == "local" else f"{user_id}::"
+    digest = hashlib.sha256(f"{prefix}{pgn.strip()}::d={depth}".encode("utf-8")).hexdigest()
     return digest[:16]
 
 
-def save_game(analysis: Dict[str, Any], source: str = "pgn", source_url: Optional[str] = None) -> str:
+def save_game(
+    analysis: Dict[str, Any],
+    source: str = "pgn",
+    source_url: Optional[str] = None,
+    user_id: str = "local",
+) -> str:
     init_db()
     meta = analysis.get("meta", {})
     summary = analysis.get("summary", {})
@@ -167,7 +420,7 @@ def save_game(analysis: Dict[str, Any], source: str = "pgn", source_url: Optiona
     opening = analysis.get("opening", {})
     pgn = analysis.get("pgn", "")
     depth = int(meta.get("depth", 14))
-    game_id = analysis.get("id") or make_game_id(pgn, depth)
+    game_id = analysis.get("id") or make_game_id(pgn, depth, user_id=user_id)
     analysis["id"] = game_id
     created_at = datetime.now(timezone.utc).isoformat()
     url_val = source_url or meta.get("site")
@@ -176,15 +429,16 @@ def save_game(analysis: Dict[str, Any], source: str = "pgn", source_url: Optiona
         conn.execute(
             """
             INSERT OR REPLACE INTO games (
-                id, white, black, white_elo, black_elo,
+                id, user_id, white, black, white_elo, black_elo,
                 white_est_elo, black_est_elo, result, date,
                 time_control, source, source_url, opening_eco, opening_name,
                 white_accuracy, black_accuracy, total_moves, depth,
                 pgn, analysis_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 game_id,
+                user_id,
                 str(meta.get("white", "White")),
                 str(meta.get("black", "Black")),
                 meta.get("whiteElo"),
@@ -207,21 +461,20 @@ def save_game(analysis: Dict[str, Any], source: str = "pgn", source_url: Optiona
                 created_at,
             ),
         )
-        # Also link back to chesscom_games inbox if this game matches a synced Chess.com URL or exact PGN
         if url_val:
             conn.execute(
-                "UPDATE chesscom_games SET analyzed_game_id = ? WHERE url = ?",
-                (game_id, url_val),
+                "UPDATE chesscom_games SET analyzed_game_id = ? WHERE user_id = ? AND url = ?",
+                (game_id, user_id, url_val),
             )
         conn.execute(
-            "UPDATE chesscom_games SET analyzed_game_id = ? WHERE pgn = ? AND (analyzed_game_id IS NULL OR analyzed_game_id = '')",
-            (game_id, pgn.strip()),
+            "UPDATE chesscom_games SET analyzed_game_id = ? WHERE user_id = ? AND pgn = ? AND (analyzed_game_id IS NULL OR analyzed_game_id = '')",
+            (game_id, user_id, pgn.strip()),
         )
         conn.commit()
     return game_id
 
 
-def list_games(limit: int = 50, search: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_games(limit: int = 50, search: Optional[str] = None, user_id: str = "local") -> List[Dict[str, Any]]:
     init_db()
     with _connect() as conn:
         if search:
@@ -232,11 +485,11 @@ def list_games(limit: int = 50, search: Optional[str] = None) -> List[Dict[str, 
                        result, date, time_control, source, source_url, opening_eco, opening_name,
                        white_accuracy, black_accuracy, total_moves, depth, created_at
                 FROM games
-                WHERE white LIKE ? OR black LIKE ? OR opening_name LIKE ? OR opening_eco LIKE ?
+                WHERE user_id = ? AND (white LIKE ? OR black LIKE ? OR opening_name LIKE ? OR opening_eco LIKE ?)
                 ORDER BY created_at DESC
                 LIMIT ?
                 """,
-                (q, q, q, q, limit),
+                (user_id, q, q, q, q, limit),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -245,33 +498,34 @@ def list_games(limit: int = 50, search: Optional[str] = None) -> List[Dict[str, 
                        result, date, time_control, source, source_url, opening_eco, opening_name,
                        white_accuracy, black_accuracy, total_moves, depth, created_at
                 FROM games
+                WHERE user_id = ?
                 ORDER BY created_at DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (user_id, limit),
             ).fetchall()
     return [dict(r) for r in rows]
 
 
-def get_game(game_id: str) -> Optional[Dict[str, Any]]:
+def get_game(game_id: str, user_id: str = "local") -> Optional[Dict[str, Any]]:
     init_db()
     with _connect() as conn:
         row = conn.execute(
-            "SELECT analysis_json FROM games WHERE id = ?", (game_id,)
+            "SELECT analysis_json FROM games WHERE id = ? AND user_id = ?", (game_id, user_id)
         ).fetchone()
     if not row:
         return None
     return json.loads(row["analysis_json"])
 
 
-def delete_game(game_id: str) -> bool:
+def delete_game(game_id: str, user_id: str = "local") -> bool:
     init_db()
     with _connect() as conn:
         conn.execute(
-            "UPDATE chesscom_games SET analyzed_game_id = NULL WHERE analyzed_game_id = ?",
-            (game_id,),
+            "UPDATE chesscom_games SET analyzed_game_id = NULL WHERE user_id = ? AND analyzed_game_id = ?",
+            (user_id, game_id),
         )
-        cur = conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
+        cur = conn.execute("DELETE FROM games WHERE id = ? AND user_id = ?", (game_id, user_id))
         conn.commit()
         return cur.rowcount > 0
 
@@ -281,8 +535,8 @@ def upsert_chesscom_games(
     username: str,
     games: List[Dict[str, Any]],
     mark_new: bool = False,
+    user_id: str = "local",
 ) -> List[Dict[str, Any]]:
-    """Insert newly fetched Chess.com games. Returns list of newly inserted game dicts."""
     init_db()
     user_key = username.strip().lower()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -294,16 +548,15 @@ def upsert_chesscom_games(
             if not gid or not g.get("pgn"):
                 continue
             exists = conn.execute(
-                "SELECT 1 FROM chesscom_games WHERE game_id = ?", (gid,)
+                "SELECT 1 FROM chesscom_games WHERE user_id = ? AND game_id = ?", (user_id, gid)
             ).fetchone()
             if exists:
                 continue
 
             pgn_clean = g["pgn"].strip()
-            # Check if already analyzed in history
             matched_row = conn.execute(
-                "SELECT id FROM games WHERE source_url = ? OR pgn = ? ORDER BY created_at DESC LIMIT 1",
-                (g.get("url", ""), pgn_clean),
+                "SELECT id FROM games WHERE user_id = ? AND (source_url = ? OR pgn = ?) ORDER BY created_at DESC LIMIT 1",
+                (user_id, g.get("url", ""), pgn_clean),
             ).fetchone()
             analyzed_id = matched_row["id"] if matched_row else None
 
@@ -319,12 +572,13 @@ def upsert_chesscom_games(
             conn.execute(
                 """
                 INSERT INTO chesscom_games (
-                    game_id, username, url, white, black, white_elo, black_elo,
+                    user_id, game_id, username, url, white, black, white_elo, black_elo,
                     result, date, end_time, time_class, time_control, opening,
                     user_color, user_outcome, pgn, analyzed_game_id, is_new, synced_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    user_id,
                     gid,
                     user_key,
                     g.get("url", ""),
@@ -362,11 +616,12 @@ def list_chesscom_games(
     outcome: Optional[str] = None,
     analyzed_only: bool = False,
     search: Optional[str] = None,
+    user_id: str = "local",
 ) -> List[Dict[str, Any]]:
     init_db()
     user_key = username.strip().lower()
-    clauses = ["c.username = ?"]
-    params: List[Any] = [user_key]
+    clauses = ["c.user_id = ?", "c.username = ?"]
+    params: List[Any] = [user_id, user_key]
 
     if time_class and time_class != "all":
         clauses.append("LOWER(c.time_class) = ?")
@@ -393,7 +648,7 @@ def list_chesscom_games(
                    g.white_accuracy, g.black_accuracy, g.white_est_elo, g.black_est_elo, g.depth AS analyzed_depth,
                    g.opening_name AS analyzed_opening, g.opening_eco AS analyzed_eco
             FROM chesscom_games c
-            LEFT JOIN games g ON c.analyzed_game_id = g.id
+            LEFT JOIN games g ON c.analyzed_game_id = g.id AND g.user_id = c.user_id
             WHERE {where_sql}
             ORDER BY c.end_time DESC, c.synced_at DESC
             LIMIT ?
@@ -412,68 +667,68 @@ def list_chesscom_games(
     return results
 
 
-def count_new_chesscom_games(username: str) -> int:
+def count_new_chesscom_games(username: str, user_id: str = "local") -> int:
     init_db()
     with _connect() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM chesscom_games WHERE username = ? AND is_new = 1",
-            (username.strip().lower(),),
+            "SELECT COUNT(*) AS cnt FROM chesscom_games WHERE user_id = ? AND username = ? AND is_new = 1",
+            (user_id, username.strip().lower()),
         ).fetchone()
     return int(row["cnt"]) if row else 0
 
 
-def count_total_chesscom_games(username: str) -> int:
+def count_total_chesscom_games(username: str, user_id: str = "local") -> int:
     init_db()
     with _connect() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM chesscom_games WHERE username = ?",
-            (username.strip().lower(),),
+            "SELECT COUNT(*) AS cnt FROM chesscom_games WHERE user_id = ? AND username = ?",
+            (user_id, username.strip().lower()),
         ).fetchone()
     return int(row["cnt"]) if row else 0
 
 
-def mark_chesscom_game_seen(game_id: str) -> None:
+def mark_chesscom_game_seen(game_id: str, user_id: str = "local") -> None:
     init_db()
     with _connect() as conn:
-        conn.execute("UPDATE chesscom_games SET is_new = 0 WHERE game_id = ?", (game_id,))
+        conn.execute("UPDATE chesscom_games SET is_new = 0 WHERE user_id = ? AND game_id = ?", (user_id, game_id))
         conn.commit()
 
 
-def mark_all_chesscom_games_seen(username: str) -> None:
+def mark_all_chesscom_games_seen(username: str, user_id: str = "local") -> None:
     init_db()
     with _connect() as conn:
         conn.execute(
-            "UPDATE chesscom_games SET is_new = 0 WHERE username = ?",
-            (username.strip().lower(),),
+            "UPDATE chesscom_games SET is_new = 0 WHERE user_id = ? AND username = ?",
+            (user_id, username.strip().lower()),
         )
         conn.commit()
 
 
-def link_chesscom_game_analysis(game_id: str, analyzed_game_id: str) -> None:
+def link_chesscom_game_analysis(game_id: str, analyzed_game_id: str, user_id: str = "local") -> None:
     init_db()
     with _connect() as conn:
         conn.execute(
-            "UPDATE chesscom_games SET analyzed_game_id = ? WHERE game_id = ?",
-            (analyzed_game_id, game_id),
+            "UPDATE chesscom_games SET analyzed_game_id = ? WHERE user_id = ? AND game_id = ?",
+            (analyzed_game_id, user_id, game_id),
         )
         conn.commit()
 
 
-def clear_chesscom_games(username: Optional[str] = None) -> None:
+def clear_chesscom_games(username: Optional[str] = None, user_id: str = "local") -> None:
     init_db()
     with _connect() as conn:
         if username:
             conn.execute(
-                "DELETE FROM chesscom_games WHERE username = ?",
-                (username.strip().lower(),),
+                "DELETE FROM chesscom_games WHERE user_id = ? AND username = ?",
+                (user_id, username.strip().lower()),
             )
         else:
-            conn.execute("DELETE FROM chesscom_games")
+            conn.execute("DELETE FROM chesscom_games WHERE user_id = ?", (user_id,))
         conn.commit()
 
 
 # ---- Daily 8 AM reports helpers ----
-def save_daily_report(report: Dict[str, Any]) -> None:
+def save_daily_report(report: Dict[str, Any], user_id: str = "local") -> None:
     init_db()
     rdate = report["reportDate"]
     s = report.get("summary") or {}
@@ -482,12 +737,13 @@ def save_daily_report(report: Dict[str, Any]) -> None:
         conn.execute(
             """
             INSERT OR REPLACE INTO daily_reports (
-                report_date, username, games_count, wins, draws, losses,
+                user_id, report_date, username, games_count, wins, draws, losses,
                 accuracy, prev_accuracy, blunders, mistakes, misses,
                 report_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user_id,
                 rdate,
                 report.get("username", ""),
                 int(s.get("games", 0)),
@@ -506,7 +762,7 @@ def save_daily_report(report: Dict[str, Any]) -> None:
         conn.commit()
 
 
-def list_daily_reports(limit: int = 60) -> List[Dict[str, Any]]:
+def list_daily_reports(limit: int = 60, user_id: str = "local") -> List[Dict[str, Any]]:
     init_db()
     with _connect() as conn:
         rows = conn.execute(
@@ -514,21 +770,93 @@ def list_daily_reports(limit: int = 60) -> List[Dict[str, Any]]:
             SELECT report_date, username, games_count, wins, draws, losses,
                    accuracy, prev_accuracy, blunders, mistakes, misses, created_at
             FROM daily_reports
+            WHERE user_id = ?
             ORDER BY report_date DESC
             LIMIT ?
             """,
-            (limit,),
+            (user_id, limit),
         ).fetchall()
     return [dict(r) for r in rows]
 
 
-def get_daily_report(report_date: str) -> Optional[Dict[str, Any]]:
+def get_daily_report(report_date: str, user_id: str = "local") -> Optional[Dict[str, Any]]:
     init_db()
     with _connect() as conn:
         row = conn.execute(
-            "SELECT report_json FROM daily_reports WHERE report_date = ?",
-            (report_date,),
+            "SELECT report_json FROM daily_reports WHERE user_id = ? AND report_date = ?",
+            (user_id, report_date),
         ).fetchone()
     if not row:
         return None
     return json.loads(row["report_json"])
+
+
+# ---- Full Account Export / Import Backup ----
+def export_user_data(user_id: str) -> Dict[str, Any]:
+    init_db()
+    with _connect() as conn:
+        games = [dict(r) for r in conn.execute("SELECT * FROM games WHERE user_id = ?", (user_id,)).fetchall()]
+        settings = [dict(r) for r in conn.execute("SELECT key, value FROM settings WHERE user_id = ?", (user_id,)).fetchall()]
+        cc_games = [dict(r) for r in conn.execute("SELECT * FROM chesscom_games WHERE user_id = ?", (user_id,)).fetchall()]
+        reports = [dict(r) for r in conn.execute("SELECT * FROM daily_reports WHERE user_id = ?", (user_id,)).fetchall()]
+    return {
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "games": games,
+        "settings": settings,
+        "chesscom_games": cc_games,
+        "daily_reports": reports,
+    }
+
+
+def import_user_data(user_id: str, bundle: Dict[str, Any]) -> Dict[str, int]:
+    init_db()
+    counts = {"games": 0, "settings": 0, "daily_reports": 0}
+    with _connect() as conn:
+        for s in bundle.get("settings") or []:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, ?, ?)",
+                (user_id, s["key"], s["value"]),
+            )
+            counts["settings"] += 1
+        for g in bundle.get("games") or []:
+            # Re-key deterministically for target user to avoid colliding with another user
+            new_id = g["id"] if g.get("user_id") == user_id else make_game_id(g["pgn"], int(g.get("depth") or 12), user_id=user_id)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO games (
+                    id, user_id, white, black, white_elo, black_elo,
+                    white_est_elo, black_est_elo, result, date,
+                    time_control, source, source_url, opening_eco, opening_name,
+                    white_accuracy, black_accuracy, total_moves, depth,
+                    pgn, analysis_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id, user_id, g["white"], g["black"], g.get("white_elo"), g.get("black_elo"),
+                    g.get("white_est_elo"), g.get("black_est_elo"), g.get("result"), g.get("date"),
+                    g.get("time_control"), g.get("source"), g.get("source_url"), g.get("opening_eco"), g.get("opening_name"),
+                    g.get("white_accuracy"), g.get("black_accuracy"), g.get("total_moves"), g.get("depth"),
+                    g["pgn"], g["analysis_json"], g.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            counts["games"] += 1
+        for r in bundle.get("daily_reports") or []:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO daily_reports (
+                    user_id, report_date, username, games_count, wins, draws, losses,
+                    accuracy, prev_accuracy, blunders, mistakes, misses,
+                    report_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id, r["report_date"], r.get("username", ""),
+                    r.get("games_count", 0), r.get("wins", 0), r.get("draws", 0), r.get("losses", 0),
+                    r.get("accuracy"), r.get("prev_accuracy"), r.get("blunders", 0),
+                    r.get("mistakes", 0), r.get("misses", 0), r["report_json"],
+                    r.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            counts["daily_reports"] += 1
+        conn.commit()
+    return counts

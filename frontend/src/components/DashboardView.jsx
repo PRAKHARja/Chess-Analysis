@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import ClassificationBadge from './ClassificationBadge';
 import { CLASSIFICATION_META } from '../utils';
+import { apiFetch } from '../api';
 
 const DIST_ORDER = [
   'brilliant',
@@ -168,7 +169,7 @@ export default function DashboardView({
     const params = new URLSearchParams();
     params.set('player', player);
     if (limit !== 'all') params.set('limit', limit);
-    fetch(`/api/dashboard?${params.toString()}`)
+    apiFetch(`/api/dashboard?${params.toString()}`)
       .then((r) => r.json())
       .then((d) => setData(d))
       .catch(() => setData(null))

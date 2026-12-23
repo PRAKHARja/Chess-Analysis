@@ -26,7 +26,9 @@ import {
   Gamepad2,
   BarChart3,
   Sun,
+  User,
 } from 'lucide-react';
+import { apiFetch, getAuthToken, setAuthToken } from './api';
 import ChessBoard from './components/ChessBoard';
 import EvalBar from './components/EvalBar';
 import EvalGraph from './components/EvalGraph';
@@ -40,6 +42,7 @@ import MyGamesPanel from './components/MyGamesPanel';
 import ConnectAccountModal from './components/ConnectAccountModal';
 import DashboardView from './components/DashboardView';
 import DailyReportView from './components/DailyReportView';
+import AuthModal from './components/AuthModal';
 import {
   BOARD_THEMES,
   SAMPLE_GAMES,
@@ -61,6 +64,8 @@ export default function App() {
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authUser, setAuthUser] = useState(null);
   const [showDashboard, setShowDashboard] = useState(false);
   const [showDaily, setShowDaily] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -101,7 +106,7 @@ export default function App() {
   const loadMyGames = useCallback(async (silent = false) => {
     if (!silent) setLoadingMyGames(true);
     try {
-      const resp = await fetch('/api/account/games?limit=80');
+      const resp = await apiFetch('/api/account/games?limit=80');
       const data = await resp.json();
       if (data?.games) setMyGames(data.games);
     } catch {
@@ -113,7 +118,7 @@ export default function App() {
 
   const refreshAccount = useCallback(async (silent = true) => {
     try {
-      const resp = await fetch('/api/account');
+      const resp = await apiFetch('/api/account');
       const data = await resp.json();
       setAccount(data);
 
@@ -147,7 +152,7 @@ export default function App() {
     }
   }, [loadMyGames]);
 
-  // Check backend engine health + load connected Chess.com account on mount
+  // Check backend engine health + restore login session + load connected Chess.com account on mount
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
@@ -155,7 +160,24 @@ export default function App() {
         if (d?.engine) setEngineInfo(d.engine);
       })
       .catch(() => {});
-    refreshAccount(false);
+
+    const init = async () => {
+      if (getAuthToken()) {
+        try {
+          const r = await apiFetch('/api/auth/me');
+          const d = await r.json();
+          if (d?.authenticated && d.user) {
+            setAuthUser(d.user);
+          } else {
+            setAuthToken('');
+          }
+        } catch {
+          // ignore
+        }
+      }
+      refreshAccount(false);
+    };
+    init();
   }, [refreshAccount]);
 
   // Poll account status every 12s so newly played Chess.com games appear live
@@ -180,7 +202,7 @@ export default function App() {
     }
     setSyncingNow(true);
     try {
-      const resp = await fetch('/api/account/sync', { method: 'POST' });
+      const resp = await apiFetch('/api/account/sync', { method: 'POST' });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || 'Sync failed.');
       if (data.account) setAccount(data.account);
@@ -199,7 +221,7 @@ export default function App() {
   };
 
   const handleMarkAllSeen = async () => {
-    await fetch('/api/account/games/mark-all-seen', { method: 'POST' });
+    await apiFetch('/api/account/games/mark-all-seen', { method: 'POST' });
     prevNewCountRef.current = 0;
     setAccount((prev) => ({ ...prev, newCount: 0 }));
     setMyGames((prev) => prev.map((g) => ({ ...g, is_new: 0 })));
@@ -207,7 +229,7 @@ export default function App() {
 
   const handleAnalyzeSyncedGame = async (g) => {
     if (g.is_new) {
-      fetch(`/api/account/games/${encodeURIComponent(g.game_id)}/mark-seen`, { method: 'POST' });
+      apiFetch(`/api/account/games/${encodeURIComponent(g.game_id)}/mark-seen`, { method: 'POST' });
     }
     setFlipped(g.user_color === 'black');
     await startAnalysis({
@@ -222,7 +244,7 @@ export default function App() {
 
   const handleOpenAnalyzedSyncedGame = async (g) => {
     if (g.is_new) {
-      fetch(`/api/account/games/${encodeURIComponent(g.game_id)}/mark-seen`, { method: 'POST' });
+      apiFetch(`/api/account/games/${encodeURIComponent(g.game_id)}/mark-seen`, { method: 'POST' });
       setMyGames((prev) => prev.map((x) => (x.game_id === g.game_id ? { ...x, is_new: 0 } : x)));
       setAccount((prev) => ({ ...prev, newCount: Math.max(0, (prev.newCount || 1) - 1) }));
     }
@@ -450,7 +472,7 @@ export default function App() {
     setProgress({ current: 0, total: 1, message: 'Starting Stockfish 19...', moveSan: '', eval: '' });
 
     try {
-      const resp = await fetch('/api/analyze/stream', {
+      const resp = await apiFetch('/api/analyze/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -510,7 +532,7 @@ export default function App() {
   // Load saved analysis from history (and optionally jump straight into Retry mode on a specific ply!)
   const loadSavedGame = async (gameId, retryPly = null) => {
     try {
-      const resp = await fetch(`/api/history/${gameId}`);
+      const resp = await apiFetch(`/api/history/${gameId}`);
       if (!resp.ok) throw new Error('Could not load saved game.');
       const data = await resp.json();
       setAnalysis(data);
@@ -939,6 +961,30 @@ export default function App() {
             <Plus size={14} />
             <span className="hidden sm:inline">Import</span>
           </button>
+
+          <button
+            onClick={() => setAuthOpen(true)}
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border ml-1 transition-colors ${
+              authUser
+                ? 'bg-[#2b2926] border-[#81b64c]/60 text-white hover:bg-[#383530]'
+                : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
+            }`}
+            title={authUser ? `Signed in as ${authUser.email}` : 'Sign in to save & sync your data anywhere'}
+          >
+            {authUser ? (
+              <>
+                <span className="w-5 h-5 rounded-full bg-[#81b64c] text-white text-[10px] font-extrabold flex items-center justify-center">
+                  {(authUser.displayName || authUser.email || '?')[0].toUpperCase()}
+                </span>
+                <span className="hidden md:inline max-w-[90px] truncate">{authUser.displayName}</span>
+              </>
+            ) : (
+              <>
+                <User size={14} className="text-[#81b64c]" />
+                <span className="hidden md:inline">Sign In</span>
+              </>
+            )}
+          </button>
         </div>
       </header>
 
@@ -1337,6 +1383,26 @@ export default function App() {
           prevNewCountRef.current = 0;
           prevLastSyncedRef.current = null;
           setToast({ message: 'Disconnected Chess.com account.' });
+        }}
+      />
+
+      <AuthModal
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        authUser={authUser}
+        onAuthChange={(user) => {
+          setAuthUser(user);
+          setAnalysis(null);
+          setMyGames([]);
+          prevNewCountRef.current = 0;
+          prevLastSyncedRef.current = null;
+          setHistoryRefresh((n) => n + 1);
+          refreshAccount(false);
+          setToast({
+            message: user
+              ? `Signed in as ${user.displayName} — your data is synced!`
+              : 'Signed out (local guest mode active).',
+          });
         }}
       />
 

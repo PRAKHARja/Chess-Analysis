@@ -114,9 +114,10 @@ def _compute_period_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 def compute_dashboard(
     player: Optional[str] = None,
     limit: Optional[int] = None,
+    user_id: str = "local",
 ) -> Dict[str, Any]:
     init_db()
-    settings = get_account_settings()
+    settings = get_account_settings(user_id=user_id)
     connected_user = (settings.get("username") or "").strip()
 
     with _connect() as conn:
@@ -126,8 +127,10 @@ def compute_dashboard(
                    result, date, time_control, source, opening_eco, opening_name,
                    white_accuracy, black_accuracy, total_moves, depth, analysis_json, created_at
             FROM games
+            WHERE user_id = ?
             ORDER BY COALESCE(NULLIF(date, ''), created_at) ASC, created_at ASC
-            """
+            """,
+            (user_id,),
         ).fetchall()
 
     all_players_counter: Counter = Counter()

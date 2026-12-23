@@ -15,6 +15,7 @@ import {
   FileText,
 } from 'lucide-react';
 import ClassificationBadge from './ClassificationBadge';
+import { apiFetch } from '../api';
 
 export default function DailyReportView({
   onBack,
@@ -40,7 +41,7 @@ export default function DailyReportView({
   const loadList = async (autoSelect = true) => {
     setLoading(true);
     try {
-      const r = await fetch('/api/daily-reports');
+      const r = await apiFetch('/api/daily-reports');
       const d = await r.json();
       setListData(d);
       if (!pickDate && d.yesterday) setPickDate(d.yesterday);
@@ -55,7 +56,7 @@ export default function DailyReportView({
   const loadReport = async (dateStr) => {
     if (!dateStr) return;
     try {
-      const r = await fetch(`/api/daily-reports/${encodeURIComponent(dateStr)}`);
+      const r = await apiFetch(`/api/daily-reports/${encodeURIComponent(dateStr)}`);
       if (!r.ok) {
         setReport(null);
         return;
@@ -81,7 +82,7 @@ export default function DailyReportView({
     setErrorMsg('');
     setStatusMsg(`Syncing & analyzing games for ${target}...`);
     try {
-      const r = await fetch('/api/daily-reports/run', {
+      const r = await apiFetch('/api/daily-reports/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date: target }),
@@ -104,7 +105,7 @@ export default function DailyReportView({
     setInstalling(true);
     setErrorMsg('');
     try {
-      const r = await fetch('/api/daily-reports/install-schedule', { method: 'POST' });
+      const r = await apiFetch('/api/daily-reports/install-schedule', { method: 'POST' });
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || 'Could not schedule 8:00 AM task.');
       setListData((prev) => ({ ...prev, scheduleInstalled: true }));

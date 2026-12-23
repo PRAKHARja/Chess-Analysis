@@ -12,12 +12,20 @@ from typing import Any, Dict, List, Optional
 
 import chess
 import chess.pgn
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from auth import (
+    get_effective_user_id,
+    get_optional_user,
+    login_account,
+    logout_account,
+    register_account,
+    require_user,
+)
 from classifier import (
     CLASSIFICATION_META,
     classify_move,
@@ -35,11 +43,14 @@ from db import (
     count_total_chesscom_games,
     delete_game,
     delete_setting,
+    export_user_data,
     get_account_settings,
     get_daily_report,
     get_game,
+    import_user_data,
     init_db,
     link_chesscom_game_analysis,
+    list_all_user_ids,
     list_chesscom_games,
     list_daily_reports,
     list_games,
@@ -86,22 +97,23 @@ _sync_state: Dict[str, Any] = {
 }
 
 
-async def _run_auto_analyze_worker() -> None:
+async def _run_auto_analyze_worker(user_id: str = "local") -> None:
     while _auto_analyze_queue:
         item = _auto_analyze_queue.pop(0)
-        settings = get_account_settings()
+        uid = item.get("_userId", user_id)
+        settings = get_account_settings(user_id=uid)
         if not settings["autoAnalyze"] or not settings["username"]:
-            break
+            continue
         depth = max(8, min(16, int(settings.get("defaultDepth", 12))))
         _sync_state["autoAnalyzing"] = True
         _sync_state["currentAutoGame"] = f"{item.get('white', '?')} vs {item.get('black', '?')}"
         try:
-            def _do():
+            def _do(_item=item, _uid=uid, _depth=depth):
                 res = _run_full_game_analysis_sync(
-                    item["pgn"], depth, 3, "chesscom", item.get("url"), lambda _: None
+                    _item["pgn"], _depth, 3, "chesscom", _item.get("url"), lambda _: None, user_id=_uid
                 )
-                if item.get("gameId"):
-                    link_chesscom_game_analysis(item["gameId"], res["id"])
+                if _item.get("gameId"):
+                    link_chesscom_game_analysis(_item["gameId"], res["id"], user_id=_uid)
                 return res
 
             await asyncio.get_running_loop().run_in_executor(None, _do)
@@ -116,10 +128,11 @@ async def perform_chesscom_sync(
     limit: int = 40,
     mark_new: bool = True,
     refresh_profile: bool = True,
+    user_id: str = "local",
 ) -> Dict[str, Any]:
     global _auto_analyze_task
     async with _sync_lock:
-        settings = get_account_settings()
+        settings = get_account_settings(user_id=user_id)
         target_user = (username or settings["username"] or "").strip()
         if not target_user:
             return {"ok": False, "added": 0, "message": "No Chess.com account connected."}
@@ -129,22 +142,23 @@ async def perform_chesscom_sync(
         try:
             if refresh_profile:
                 info = await fetch_chesscom_profile(target_user)
-                set_setting("chesscom_profile", info["profile"])
-                set_setting("chesscom_stats", info["stats"])
+                set_setting("chesscom_profile", info["profile"], user_id=user_id)
+                set_setting("chesscom_stats", info["stats"], user_id=user_id)
 
             games = await fetch_chesscom_games(target_user, limit=limit)
-            added = upsert_chesscom_games(target_user, games, mark_new=mark_new)
+            added = upsert_chesscom_games(target_user, games, mark_new=mark_new, user_id=user_id)
             now_iso = datetime.now(timezone.utc).isoformat()
-            set_setting("chesscom_last_synced_at", now_iso)
+            set_setting("chesscom_last_synced_at", now_iso, user_id=user_id)
             _sync_state["lastNewAdded"] = len(added)
 
-            # Queue newly arrived games for automatic Stockfish 19 Game Review if enabled
             if mark_new and added and settings["autoAnalyze"]:
                 for g in added[:3]:
                     if not g.get("analyzedGameId"):
-                        _auto_analyze_queue.append(g)
+                        g_copy = dict(g)
+                        g_copy["_userId"] = user_id
+                        _auto_analyze_queue.append(g_copy)
                 if _auto_analyze_task is None or _auto_analyze_task.done():
-                    _auto_analyze_task = asyncio.create_task(_run_auto_analyze_worker())
+                    _auto_analyze_task = asyncio.create_task(_run_auto_analyze_worker(user_id))
 
             return {
                 "ok": True,
@@ -162,22 +176,24 @@ async def perform_chesscom_sync(
 
 async def _background_sync_loop() -> None:
     profile_counter = 0
-    # Brief initial delay so startup stays instant
     await asyncio.sleep(4)
     while True:
         try:
-            settings = get_account_settings()
-            interval = max(30, min(600, int(settings.get("syncIntervalSec", 60))))
-            if settings["username"] and settings["autoSync"]:
-                profile_counter += 1
-                # Refresh profile/ratings every 3rd cycle to stay super polite to Chess.com API
-                await perform_chesscom_sync(
-                    username=settings["username"],
-                    limit=20,
-                    mark_new=True,
-                    refresh_profile=(profile_counter % 3 == 1),
-                )
-            await asyncio.sleep(interval)
+            profile_counter += 1
+            min_interval = 60
+            user_ids = list_all_user_ids()
+            for uid in user_ids:
+                settings = get_account_settings(user_id=uid)
+                min_interval = min(min_interval, max(30, min(600, int(settings.get("syncIntervalSec", 60)))))
+                if settings["username"] and settings["autoSync"]:
+                    await perform_chesscom_sync(
+                        username=settings["username"],
+                        limit=20,
+                        mark_new=True,
+                        refresh_profile=(profile_counter % 3 == 1),
+                        user_id=uid,
+                    )
+            await asyncio.sleep(min_interval)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -212,33 +228,36 @@ async def _daily_8am_loop() -> None:
             now_local = datetime.now().astimezone()
             if now_local.hour >= 8 and not _daily_running:
                 y_str = default_yesterday_str()
-                if not get_daily_report(y_str):
-                    settings = get_account_settings()
-                    if settings["username"]:
-                        _daily_running = True
-                        try:
-                            await perform_chesscom_sync(
-                                username=settings["username"],
-                                limit=40,
-                                mark_new=True,
-                                refresh_profile=True,
-                            )
-
-                            def _do():
-                                def _analyze_missing(pgn: str, depth: int, url: Optional[str]):
-                                    return _run_full_game_analysis_sync(
-                                        pgn, depth, 3, "chesscom", url, lambda _: None
-                                    )
-                                return generate_daily_report(
-                                    report_date=y_str,
+                for uid in list_all_user_ids():
+                    if not get_daily_report(y_str, user_id=uid):
+                        settings = get_account_settings(user_id=uid)
+                        if settings["username"]:
+                            _daily_running = True
+                            try:
+                                await perform_chesscom_sync(
                                     username=settings["username"],
-                                    analyze_missing_fn=_analyze_missing,
-                                    depth=settings.get("defaultDepth", 12),
+                                    limit=40,
+                                    mark_new=True,
+                                    refresh_profile=True,
+                                    user_id=uid,
                                 )
 
-                            await asyncio.get_running_loop().run_in_executor(None, _do)
-                        finally:
-                            _daily_running = False
+                                def _do(_uid=uid, _uname=settings["username"], _depth=settings.get("defaultDepth", 12)):
+                                    def _analyze_missing(pgn: str, depth: int, url: Optional[str]):
+                                        return _run_full_game_analysis_sync(
+                                            pgn, depth, 3, "chesscom", url, lambda _: None, user_id=_uid
+                                        )
+                                    return generate_daily_report(
+                                        report_date=y_str,
+                                        username=_uname,
+                                        analyze_missing_fn=_analyze_missing,
+                                        depth=_depth,
+                                        user_id=_uid,
+                                    )
+
+                                await asyncio.get_running_loop().run_in_executor(None, _do)
+                            finally:
+                                _daily_running = False
             await asyncio.sleep(120)
         except asyncio.CancelledError:
             break
@@ -267,6 +286,18 @@ async def on_shutdown() -> None:
 
 
 # ---- Request models ----
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    displayName: str = ""
+    importLocal: bool = True
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
 class AnalyzeGameRequest(BaseModel):
     pgn: str
     depth: int = Field(default=13, ge=8, le=22)
@@ -320,6 +351,7 @@ def _run_full_game_analysis_sync(
     source: str,
     source_url: Optional[str],
     progress_cb,
+    user_id: str = "local",
 ) -> Dict[str, Any]:
     game = chess.pgn.read_game(io.StringIO(pgn_text.strip()))
     if game is None:
@@ -543,7 +575,7 @@ def _run_full_game_analysis_sync(
             phase_starts["endgame"] = m["ply"]
 
     result = {
-        "id": make_game_id(pgn_text, depth),
+        "id": make_game_id(pgn_text, depth, user_id=user_id),
         "meta": meta,
         "opening": opening,
         "startFen": start_fen,
@@ -559,7 +591,7 @@ def _run_full_game_analysis_sync(
         "classifications": CLASSIFICATION_META,
     }
 
-    save_game(result, source=source, source_url=source_url or meta.get("site"))
+    save_game(result, source=source, source_url=source_url or meta.get("site"), user_id=user_id)
     return result
 
 
@@ -569,11 +601,51 @@ def health() -> Dict[str, Any]:
     return {"ok": True, "engine": stockfish.get_status()}
 
 
+# ---- Authentication & Cross-Device Account Endpoints ----
+@app.get("/api/auth/me")
+def api_auth_me(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user = get_optional_user(authorization)
+    return {"authenticated": user is not None, "user": user}
+
+
+@app.post("/api/auth/register")
+def api_auth_register(req: RegisterRequest) -> Dict[str, Any]:
+    try:
+        return register_account(req.email, req.password, req.displayName, import_local=req.importLocal)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/auth/login")
+def api_auth_login(req: LoginRequest) -> Dict[str, Any]:
+    try:
+        return login_account(req.email, req.password)
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    logout_account(authorization)
+    return {"ok": True}
+
+
+@app.get("/api/auth/export")
+def api_auth_export(user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    return export_user_data(user["id"])
+
+
+@app.post("/api/auth/import")
+def api_auth_import(bundle: Dict[str, Any], user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    counts = import_user_data(user["id"], bundle)
+    return {"ok": True, "imported": counts}
+
+
 @app.post("/api/analyze/stream")
-async def analyze_game_stream(req: AnalyzeGameRequest):
-    game_id = make_game_id(req.pgn, req.depth)
+async def analyze_game_stream(req: AnalyzeGameRequest, user_id: str = Depends(get_effective_user_id)):
+    game_id = make_game_id(req.pgn, req.depth, user_id=user_id)
     if not req.forceReanalyze:
-        cached = get_game(game_id)
+        cached = get_game(game_id, user_id=user_id)
         if cached:
             async def cached_gen():
                 yield _sse("progress", {"stage": "cached", "current": len(cached["moves"]), "total": len(cached["moves"]), "message": "Loaded from history"})
@@ -590,7 +662,7 @@ async def analyze_game_stream(req: AnalyzeGameRequest):
     def worker() -> None:
         try:
             result = _run_full_game_analysis_sync(
-                req.pgn, req.depth, req.multipv, req.source, req.sourceUrl, progress_cb
+                req.pgn, req.depth, req.multipv, req.source, req.sourceUrl, progress_cb, user_id=user_id
             )
             loop.call_soon_threadsafe(queue.put_nowait, ("complete", result))
         except Exception as exc:
@@ -684,8 +756,8 @@ async def explain_custom_move(req: ExplainCustomMoveRequest) -> Dict[str, Any]:
 
 
 # ---- Connected Chess.com Account & Auto-Sync Endpoints ----
-def _build_account_payload() -> Dict[str, Any]:
-    s = get_account_settings()
+def _build_account_payload(user_id: str = "local") -> Dict[str, Any]:
+    s = get_account_settings(user_id=user_id)
     uname = s["username"]
     return {
         "connected": bool(uname),
@@ -704,46 +776,45 @@ def _build_account_payload() -> Dict[str, Any]:
         "currentAutoGame": _sync_state["currentAutoGame"],
         "autoQueueCount": len(_auto_analyze_queue),
         "lastError": _sync_state["lastError"],
-        "newCount": count_new_chesscom_games(uname) if uname else 0,
-        "totalCount": count_total_chesscom_games(uname) if uname else 0,
+        "newCount": count_new_chesscom_games(uname, user_id=user_id) if uname else 0,
+        "totalCount": count_total_chesscom_games(uname, user_id=user_id) if uname else 0,
     }
 
 
 @app.get("/api/account")
-def api_get_account() -> Dict[str, Any]:
-    return _build_account_payload()
+def api_get_account(user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    return _build_account_payload(user_id=user_id)
 
 
 @app.post("/api/account/connect")
-async def api_connect_account(req: ConnectAccountRequest) -> Dict[str, Any]:
+async def api_connect_account(req: ConnectAccountRequest, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
     clean = req.username.strip()
     if not clean:
         raise HTTPException(status_code=400, detail="Please enter your Chess.com username.")
     try:
-        # Validate username exists on Chess.com before saving
         info = await fetch_chesscom_profile(clean)
         canonical_user = info["profile"]["username"]
-        prev_user = (get_account_settings()["username"] or "").lower()
+        prev_user = (get_account_settings(user_id=user_id)["username"] or "").lower()
         if prev_user and prev_user != canonical_user.lower():
-            clear_chesscom_games(prev_user)
+            clear_chesscom_games(prev_user, user_id=user_id)
             _auto_analyze_queue.clear()
 
-        set_setting("chesscom_username", canonical_user)
-        set_setting("chesscom_profile", info["profile"])
-        set_setting("chesscom_stats", info["stats"])
-        set_setting("chesscom_auto_sync", req.autoSync)
-        set_setting("chesscom_auto_analyze", req.autoAnalyze)
-        set_setting("chesscom_sync_interval", req.syncIntervalSec)
-        set_setting("chesscom_default_depth", req.defaultDepth)
+        set_setting("chesscom_username", canonical_user, user_id=user_id)
+        set_setting("chesscom_profile", info["profile"], user_id=user_id)
+        set_setting("chesscom_stats", info["stats"], user_id=user_id)
+        set_setting("chesscom_auto_sync", req.autoSync, user_id=user_id)
+        set_setting("chesscom_auto_analyze", req.autoAnalyze, user_id=user_id)
+        set_setting("chesscom_sync_interval", req.syncIntervalSec, user_id=user_id)
+        set_setting("chesscom_default_depth", req.defaultDepth, user_id=user_id)
 
-        # Initial import does NOT mark old games as "new" unread badge
         sync_res = await perform_chesscom_sync(
             username=canonical_user,
             limit=40,
             mark_new=False,
             refresh_profile=False,
+            user_id=user_id,
         )
-        payload = _build_account_payload()
+        payload = _build_account_payload(user_id=user_id)
         payload["syncResult"] = sync_res
         return payload
     except ValueError as e:
@@ -753,23 +824,23 @@ async def api_connect_account(req: ConnectAccountRequest) -> Dict[str, Any]:
 
 
 @app.patch("/api/account/settings")
-def api_update_account_settings(req: UpdateAccountSettingsRequest) -> Dict[str, Any]:
+def api_update_account_settings(req: UpdateAccountSettingsRequest, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
     if req.autoSync is not None:
-        set_setting("chesscom_auto_sync", req.autoSync)
+        set_setting("chesscom_auto_sync", req.autoSync, user_id=user_id)
     if req.autoAnalyze is not None:
-        set_setting("chesscom_auto_analyze", req.autoAnalyze)
+        set_setting("chesscom_auto_analyze", req.autoAnalyze, user_id=user_id)
     if req.syncIntervalSec is not None:
-        set_setting("chesscom_sync_interval", req.syncIntervalSec)
+        set_setting("chesscom_sync_interval", req.syncIntervalSec, user_id=user_id)
     if req.defaultDepth is not None:
-        set_setting("chesscom_default_depth", req.defaultDepth)
-    return _build_account_payload()
+        set_setting("chesscom_default_depth", req.defaultDepth, user_id=user_id)
+    return _build_account_payload(user_id=user_id)
 
 
 @app.post("/api/account/disconnect")
-def api_disconnect_account(clearGames: bool = Query(default=False)) -> Dict[str, Any]:
-    uname = get_account_settings()["username"]
+def api_disconnect_account(clearGames: bool = Query(default=False), user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    uname = get_account_settings(user_id=user_id)["username"]
     if clearGames and uname:
-        clear_chesscom_games(uname)
+        clear_chesscom_games(uname, user_id=user_id)
     _auto_analyze_queue.clear()
     for key in (
         "chesscom_username",
@@ -777,15 +848,15 @@ def api_disconnect_account(clearGames: bool = Query(default=False)) -> Dict[str,
         "chesscom_stats",
         "chesscom_last_synced_at",
     ):
-        delete_setting(key)
+        delete_setting(key, user_id=user_id)
     _sync_state["lastError"] = None
     _sync_state["lastNewAdded"] = 0
-    return _build_account_payload()
+    return _build_account_payload(user_id=user_id)
 
 
 @app.post("/api/account/sync")
-async def api_manual_sync() -> Dict[str, Any]:
-    settings = get_account_settings()
+async def api_manual_sync(user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    settings = get_account_settings(user_id=user_id)
     if not settings["username"]:
         raise HTTPException(status_code=400, detail="No Chess.com account connected.")
     try:
@@ -794,8 +865,9 @@ async def api_manual_sync() -> Dict[str, Any]:
             limit=30,
             mark_new=True,
             refresh_profile=True,
+            user_id=user_id,
         )
-        return {**res, "account": _build_account_payload()}
+        return {**res, "account": _build_account_payload(user_id=user_id)}
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
 
@@ -807,8 +879,9 @@ def api_get_account_games(
     outcome: Optional[str] = None,
     analyzedOnly: bool = False,
     search: Optional[str] = None,
+    user_id: str = Depends(get_effective_user_id),
 ) -> Dict[str, Any]:
-    s = get_account_settings()
+    s = get_account_settings(user_id=user_id)
     uname = s["username"]
     if not uname:
         return {"connected": False, "games": [], "newCount": 0}
@@ -819,26 +892,27 @@ def api_get_account_games(
         outcome=outcome,
         analyzed_only=analyzedOnly,
         search=search,
+        user_id=user_id,
     )
     return {
         "connected": True,
         "username": uname,
         "games": games,
-        "newCount": count_new_chesscom_games(uname),
+        "newCount": count_new_chesscom_games(uname, user_id=user_id),
     }
 
 
 @app.post("/api/account/games/{game_id}/mark-seen")
-def api_mark_game_seen(game_id: str) -> Dict[str, Any]:
-    mark_chesscom_game_seen(game_id)
+def api_mark_game_seen(game_id: str, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    mark_chesscom_game_seen(game_id, user_id=user_id)
     return {"ok": True}
 
 
 @app.post("/api/account/games/mark-all-seen")
-def api_mark_all_seen() -> Dict[str, Any]:
-    s = get_account_settings()
+def api_mark_all_seen(user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    s = get_account_settings(user_id=user_id)
     if s["username"]:
-        mark_all_chesscom_games_seen(s["username"])
+        mark_all_chesscom_games_seen(s["username"], user_id=user_id)
     return {"ok": True}
 
 
@@ -865,9 +939,9 @@ async def import_lichess(username: str, limit: int = Query(default=25, ge=1, le=
 
 
 @app.get("/api/daily-reports")
-def api_list_daily_reports() -> Dict[str, Any]:
+def api_list_daily_reports(user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
     return {
-        "reports": list_daily_reports(limit=60),
+        "reports": list_daily_reports(limit=60, user_id=user_id),
         "yesterday": default_yesterday_str(),
         "running": _daily_running,
         "scheduleInstalled": _is_windows_task_installed(),
@@ -876,15 +950,15 @@ def api_list_daily_reports() -> Dict[str, Any]:
 
 
 @app.get("/api/daily-reports/{report_date}")
-def api_get_daily_report(report_date: str) -> Dict[str, Any]:
-    data = get_daily_report(report_date)
+def api_get_daily_report(report_date: str, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    data = get_daily_report(report_date, user_id=user_id)
     if not data:
         raise HTTPException(status_code=404, detail="Daily report not found.")
     return data
 
 
 @app.post("/api/daily-reports/run")
-async def api_run_daily_report(req: RunDailyReportRequest) -> Dict[str, Any]:
+async def api_run_daily_report(req: RunDailyReportRequest, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
     global _daily_running
     if _daily_running:
         raise HTTPException(status_code=409, detail="A daily report is already running.")
@@ -897,7 +971,7 @@ async def api_run_daily_report(req: RunDailyReportRequest) -> Dict[str, Any]:
 
     _daily_running = True
     try:
-        settings = get_account_settings()
+        settings = get_account_settings(user_id=user_id)
         uname = (settings.get("username") or "").strip()
         if uname:
             try:
@@ -906,6 +980,7 @@ async def api_run_daily_report(req: RunDailyReportRequest) -> Dict[str, Any]:
                     limit=50,
                     mark_new=True,
                     refresh_profile=True,
+                    user_id=user_id,
                 )
             except Exception:
                 pass
@@ -913,13 +988,14 @@ async def api_run_daily_report(req: RunDailyReportRequest) -> Dict[str, Any]:
         def _do():
             def _analyze_missing(pgn: str, depth: int, url: Optional[str]):
                 return _run_full_game_analysis_sync(
-                    pgn, depth, 3, "chesscom", url, lambda _: None
+                    pgn, depth, 3, "chesscom", url, lambda _: None, user_id=user_id
                 )
             return generate_daily_report(
                 report_date=target_date,
                 username=uname,
                 analyze_missing_fn=_analyze_missing,
                 depth=settings.get("defaultDepth", 12),
+                user_id=user_id,
             )
 
         report = await asyncio.get_running_loop().run_in_executor(None, _do)
@@ -957,26 +1033,31 @@ def api_install_daily_schedule() -> Dict[str, Any]:
 def api_dashboard(
     player: Optional[str] = Query(default="auto"),
     limit: Optional[int] = Query(default=None, ge=1, le=500),
+    user_id: str = Depends(get_effective_user_id),
 ) -> Dict[str, Any]:
-    return compute_dashboard(player=player, limit=limit)
+    return compute_dashboard(player=player, limit=limit, user_id=user_id)
 
 
 @app.get("/api/history")
-def api_history(limit: int = Query(default=50, ge=1, le=200), search: Optional[str] = None) -> Dict[str, Any]:
-    return {"games": list_games(limit=limit, search=search)}
+def api_history(
+    limit: int = Query(default=50, ge=1, le=200),
+    search: Optional[str] = None,
+    user_id: str = Depends(get_effective_user_id),
+) -> Dict[str, Any]:
+    return {"games": list_games(limit=limit, search=search, user_id=user_id)}
 
 
 @app.get("/api/history/{game_id}")
-def api_history_get(game_id: str) -> Dict[str, Any]:
-    data = get_game(game_id)
+def api_history_get(game_id: str, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    data = get_game(game_id, user_id=user_id)
     if not data:
         raise HTTPException(status_code=404, detail="Saved analysis not found.")
     return data
 
 
 @app.delete("/api/history/{game_id}")
-def api_history_delete(game_id: str) -> Dict[str, Any]:
-    deleted = delete_game(game_id)
+def api_history_delete(game_id: str, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    deleted = delete_game(game_id, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Saved analysis not found.")
     return {"deleted": True, "id": game_id}

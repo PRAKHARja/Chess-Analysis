@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Link2, Loader2, RefreshCw, Sparkles, CheckCircle2, LogOut } from 'lucide-react';
 import { apiFetch } from '../api';
 
@@ -18,22 +18,55 @@ export default function ConnectAccountModal({
   const [defaultDepth, setDefaultDepth] = useState(account?.settings?.defaultDepth ?? 12);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const wasOpenRef = useRef(false);
+  const mouseDownOnBackdropRef = useRef(false);
 
+  // Only initialize form state when the modal transitions from closed -> open
+  // (prevents the 12-second background /api/account poll from wiping user input!)
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setUsername(account?.username || '');
       setAutoSync(account?.settings?.autoSync ?? true);
       setAutoAnalyze(account?.settings?.autoAnalyze ?? false);
       setSyncIntervalSec(account?.settings?.syncIntervalSec ?? 60);
       setDefaultDepth(account?.settings?.defaultDepth ?? 12);
       setError('');
+      setLoading(false);
     }
+    wasOpenRef.current = open;
   }, [open, account]);
+
+  // Close cleanly on Escape
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, loading, onClose]);
 
   if (!open) return null;
 
+  const parseJsonSafe = async (resp) => {
+    const text = await resp.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { detail: text || `Request failed (${resp.status})` };
+    }
+  };
+
+  const sameConnectedUser =
+    isConnected &&
+    username.trim().toLowerCase() === (account?.username || '').trim().toLowerCase();
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (sameConnectedUser) {
+      await handleSaveSettings();
+      return;
+    }
     const clean = username.trim();
     if (!clean) {
       setError('Enter your Chess.com username.');
@@ -53,12 +86,12 @@ export default function ConnectAccountModal({
           defaultDepth,
         }),
       });
-      const data = await resp.json();
+      const data = await parseJsonSafe(resp);
       if (!resp.ok) throw new Error(data.detail || 'Could not connect account.');
       onConnected?.(data);
       onClose();
     } catch (err) {
-      setError(err.message || 'Failed to connect.');
+      setError(err.message || 'Failed to connect. Check the username and try again.');
     } finally {
       setLoading(false);
     }
@@ -78,7 +111,7 @@ export default function ConnectAccountModal({
           defaultDepth,
         }),
       });
-      const data = await resp.json();
+      const data = await parseJsonSafe(resp);
       if (!resp.ok) throw new Error(data.detail || 'Could not update settings.');
       onUpdated?.(data);
       onClose();
@@ -91,11 +124,15 @@ export default function ConnectAccountModal({
 
   const handleDisconnect = async () => {
     setLoading(true);
+    setError('');
     try {
       const resp = await apiFetch('/api/account/disconnect?clearGames=true', { method: 'POST' });
-      const data = await resp.json();
+      const data = await parseJsonSafe(resp);
+      if (!resp.ok) throw new Error(data.detail || 'Could not disconnect account.');
       onDisconnected?.(data);
       onClose();
+    } catch (err) {
+      setError(err.message || 'Failed to disconnect.');
     } finally {
       setLoading(false);
     }
@@ -104,7 +141,15 @@ export default function ConnectAccountModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (mouseDownOnBackdropRef.current && e.target === e.currentTarget && !loading) {
+          onClose();
+        }
+        mouseDownOnBackdropRef.current = false;
+      }}
     >
       <div
         className="w-full max-w-md rounded-xl bg-[#262421] border border-[#45423d] shadow-2xl overflow-hidden animate-fade-in-up"
@@ -142,10 +187,12 @@ export default function ConnectAccountModal({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="e.g. your_username"
+              autoComplete="off"
+              spellCheck={false}
               autoFocus
               className="w-full px-3 py-2.5 rounded-lg bg-[#1d1c19] border border-[#45423d] text-sm text-white placeholder-[#6e6b65] focus:outline-none focus:border-[#81b64c]"
             />
-            {isConnected && username.trim().toLowerCase() === account.username.toLowerCase() && (
+            {sameConnectedUser && (
               <div className="flex items-center gap-1.5 text-[11px] text-[#9dd463] mt-1.5">
                 <CheckCircle2 size={12} />
                 Connected to <strong>{account.username}</strong>
@@ -245,7 +292,7 @@ export default function ConnectAccountModal({
                 Disconnect
               </button>
             )}
-            {isConnected && username.trim().toLowerCase() === account.username.toLowerCase() ? (
+            {sameConnectedUser ? (
               <button
                 type="button"
                 onClick={handleSaveSettings}

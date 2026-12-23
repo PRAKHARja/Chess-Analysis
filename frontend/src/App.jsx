@@ -435,7 +435,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (importOpen) return;
+      if (importOpen || connectOpen || authOpen) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         goToPly(currentPly + 1);
@@ -457,7 +457,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentPly, moves.length, goToPly, importOpen]);
+  }, [currentPly, moves.length, goToPly, importOpen, connectOpen, authOpen]);
 
   // Start SSE full game analysis
   const startAnalysis = async ({ pgn, source = 'pgn', sourceUrl = null, forceReanalyze = false, depthOverride = null }) => {
@@ -835,7 +835,7 @@ export default function App() {
               setShowDaily((v) => !v);
               setShowDashboard(false);
             }}
-            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
               showDaily
                 ? 'bg-[#f7c631]/20 border-[#f7c631] text-[#fae07a]'
                 : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
@@ -850,7 +850,7 @@ export default function App() {
               setShowDashboard((v) => !v);
               setShowDaily(false);
             }}
-            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
               showDashboard
                 ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
                 : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
@@ -946,7 +946,7 @@ export default function App() {
           ) : (
             <button
               onClick={() => setConnectOpen(true)}
-              className="cc-btn-secondary px-2.5 py-1.5 rounded-md text-xs flex items-center gap-1.5 ml-1"
+              className="cc-btn-secondary px-2.5 py-1.5 rounded-md text-xs flex items-center gap-1.5 ml-1 whitespace-nowrap shrink-0"
               title="Auto-sync every game you play on Chess.com"
             >
               <Link2 size={13} className="text-[#81b64c]" />
@@ -956,7 +956,7 @@ export default function App() {
 
           <button
             onClick={() => setImportOpen(true)}
-            className="cc-btn-primary px-3 py-1.5 rounded-md text-xs flex items-center gap-1.5 ml-1"
+            className="cc-btn-primary px-3 py-1.5 rounded-md text-xs flex items-center gap-1.5 ml-1 whitespace-nowrap shrink-0"
           >
             <Plus size={14} />
             <span className="hidden sm:inline">Import</span>
@@ -964,7 +964,7 @@ export default function App() {
 
           <button
             onClick={() => setAuthOpen(true)}
-            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border ml-1 transition-colors ${
+            className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border ml-1 transition-colors whitespace-nowrap shrink-0 ${
               authUser
                 ? 'bg-[#2b2926] border-[#81b64c]/60 text-white hover:bg-[#383530]'
                 : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'

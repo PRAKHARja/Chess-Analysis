@@ -215,9 +215,48 @@ def _init_postgres() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS puzzles (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'local',
+                game_id TEXT NOT NULL,
+                ply INTEGER NOT NULL,
+                move_number INTEGER,
+                color TEXT,
+                opponent TEXT,
+                opening TEXT,
+                fen TEXT NOT NULL,
+                played_san TEXT,
+                best_uci TEXT NOT NULL,
+                best_san TEXT NOT NULL,
+                classification TEXT,
+                win_loss DOUBLE PRECISION DEFAULT 0,
+                why_best TEXT,
+                tags_json TEXT,
+                interval_days INTEGER DEFAULT 0,
+                reps INTEGER DEFAULT 0,
+                attempts INTEGER DEFAULT 0,
+                solved INTEGER DEFAULT 0,
+                due_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS shared_games (
+                share_id TEXT PRIMARY KEY,
+                game_id TEXT NOT NULL,
+                analysis_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_games_user_created ON games(user_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cc_games_user_time ON chesscom_games(user_id, end_time DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_puzzles_user_due ON puzzles(user_id, due_at ASC)")
         conn.commit()
 
 
@@ -432,9 +471,48 @@ def _init_sqlite() -> None:
             conn.execute("DROP TABLE daily_reports")
             conn.execute("ALTER TABLE daily_reports_v2 RENAME TO daily_reports")
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS puzzles (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL DEFAULT 'local',
+                game_id TEXT NOT NULL,
+                ply INTEGER NOT NULL,
+                move_number INTEGER,
+                color TEXT,
+                opponent TEXT,
+                opening TEXT,
+                fen TEXT NOT NULL,
+                played_san TEXT,
+                best_uci TEXT NOT NULL,
+                best_san TEXT NOT NULL,
+                classification TEXT,
+                win_loss REAL DEFAULT 0,
+                why_best TEXT,
+                tags_json TEXT,
+                interval_days INTEGER DEFAULT 0,
+                reps INTEGER DEFAULT 0,
+                attempts INTEGER DEFAULT 0,
+                solved INTEGER DEFAULT 0,
+                due_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS shared_games (
+                share_id TEXT PRIMARY KEY,
+                game_id TEXT NOT NULL,
+                analysis_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_games_user_created ON games(user_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cc_games_user_time ON chesscom_games(user_id, end_time DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_puzzles_user_due ON puzzles(user_id, due_at ASC)")
         conn.commit()
 
 
@@ -633,6 +711,13 @@ def delete_session(token: str) -> None:
     init_db()
     with _connect() as conn:
         conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash_token(token),))
+        conn.commit()
+
+
+def update_user_password(user_id: str, new_password_hash: str) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
         conn.commit()
 
 
@@ -1165,3 +1250,224 @@ def import_user_data(user_id: str, bundle: Dict[str, Any]) -> Dict[str, int]:
             counts["daily_reports"] += 1
         conn.commit()
     return counts
+
+
+# ---- Spaced-Repetition Personal Puzzles ----
+def extract_puzzles_from_analysis(analysis: Dict[str, Any], user_id: str = "local") -> int:
+    init_db()
+    game_id = analysis.get("id")
+    if not game_id:
+        return 0
+    meta = analysis.get("meta") or {}
+    opening_name = (analysis.get("opening") or {}).get("name") or ""
+    settings = get_account_settings(user_id=user_id)
+    uname = (settings.get("username") or "").strip().lower()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    w_low = str(meta.get("white", "")).strip().lower()
+    b_low = str(meta.get("black", "")).strip().lower()
+    target_color: Optional[str] = None
+    if uname:
+        if w_low == uname:
+            target_color = "white"
+        elif b_low == uname:
+            target_color = "black"
+
+    created = 0
+    with _connect() as conn:
+        for mv in analysis.get("moves") or []:
+            cls = mv.get("classification")
+            if cls not in ("blunder", "mistake", "miss"):
+                continue
+            if target_color and mv.get("color") != target_color:
+                continue
+            best_uci = mv.get("bestMoveUci")
+            best_san = mv.get("bestMoveSan")
+            fen_before = mv.get("fenBefore")
+            if not best_uci or not best_san or not fen_before:
+                continue
+            win_loss = float(mv.get("winLoss") or 0.0)
+            if win_loss < 10.0 and cls != "miss":
+                continue
+
+            pid = hashlib.sha256(f"{user_id}:{game_id}:{mv.get('ply')}".encode("utf-8")).hexdigest()[:16]
+            exists = conn.execute("SELECT 1 FROM puzzles WHERE id = ?", (pid,)).fetchone()
+            if exists:
+                continue
+            coach = mv.get("coach") or {}
+            opp = meta.get("black", "Black") if mv.get("color") == "white" else meta.get("white", "White")
+            conn.execute(
+                """
+                INSERT INTO puzzles (
+                    id, user_id, game_id, ply, move_number, color, opponent, opening,
+                    fen, played_san, best_uci, best_san, classification, win_loss,
+                    why_best, tags_json, interval_days, reps, attempts, solved, due_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?)
+                ON CONFLICT (id) DO NOTHING
+                """,
+                (
+                    pid,
+                    user_id,
+                    game_id,
+                    int(mv.get("ply") or 1),
+                    int(mv.get("moveNumber") or 1),
+                    mv.get("color", "white"),
+                    str(opp),
+                    opening_name,
+                    fen_before,
+                    mv.get("san", ""),
+                    best_uci,
+                    best_san,
+                    cls,
+                    win_loss,
+                    coach.get("whyBest", ""),
+                    json.dumps(coach.get("tags") or []),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            created += 1
+        conn.commit()
+    return created
+
+
+def list_puzzles(user_id: str = "local", due_only: bool = False, limit: int = 40) -> List[Dict[str, Any]]:
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        if due_only:
+            rows = conn.execute(
+                """
+                SELECT * FROM puzzles
+                WHERE user_id = ? AND due_at <= ?
+                ORDER BY due_at ASC, win_loss DESC
+                LIMIT ?
+                """,
+                (user_id, now_iso, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM puzzles
+                WHERE user_id = ?
+                ORDER BY due_at ASC, win_loss DESC
+                LIMIT ?
+                """,
+                (user_id, limit),
+            ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tags"] = json.loads(d.get("tags_json") or "[]")
+        except Exception:
+            d["tags"] = []
+        d["isDue"] = d.get("due_at", "") <= now_iso
+        out.append(d)
+    return out
+
+
+def get_puzzle_stats(user_id: str = "local") -> Dict[str, Any]:
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        total = conn.execute("SELECT COUNT(*) AS c FROM puzzles WHERE user_id = ?", (user_id,)).fetchone()["c"]
+        due = conn.execute(
+            "SELECT COUNT(*) AS c FROM puzzles WHERE user_id = ? AND due_at <= ?", (user_id, now_iso)
+        ).fetchone()["c"]
+        solved_sum = conn.execute(
+            "SELECT COALESCE(SUM(solved), 0) AS s, COALESCE(SUM(attempts), 0) AS a FROM puzzles WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    attempts = int(solved_sum["a"] or 0)
+    solved = int(solved_sum["s"] or 0)
+    return {
+        "total": int(total),
+        "due": int(due),
+        "solved": solved,
+        "attempts": attempts,
+        "accuracy": round((solved / attempts) * 100.0, 1) if attempts > 0 else 0.0,
+    }
+
+
+def record_puzzle_result(puzzle_id: str, success: bool, user_id: str = "local") -> Optional[Dict[str, Any]]:
+    init_db()
+    intervals = [1, 3, 7, 14, 30]
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM puzzles WHERE id = ? AND user_id = ?", (puzzle_id, user_id)
+        ).fetchone()
+        if not row:
+            return None
+        reps = int(row["reps"] or 0)
+        attempts = int(row["attempts"] or 0) + 1
+        solved = int(row["solved"] or 0) + (1 if success else 0)
+        if success:
+            new_reps = reps + 1
+            new_interval = intervals[min(new_reps - 1, len(intervals) - 1)]
+        else:
+            new_reps = 0
+            new_interval = 0
+        next_due = (datetime.now(timezone.utc) + timedelta(days=new_interval)).isoformat()
+        conn.execute(
+            """
+            UPDATE puzzles
+            SET reps = ?, interval_days = ?, attempts = ?, solved = ?, due_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (new_reps, new_interval, attempts, solved, next_due, puzzle_id, user_id),
+        )
+        conn.commit()
+    return {
+        "id": puzzle_id,
+        "success": success,
+        "nextIntervalDays": new_interval,
+        "dueAt": next_due,
+        "reps": new_reps,
+    }
+
+
+def backfill_puzzles_for_user(user_id: str = "local") -> int:
+    init_db()
+    total = 0
+    with _connect() as conn:
+        rows = conn.execute("SELECT analysis_json FROM games WHERE user_id = ?", (user_id,)).fetchall()
+    for r in rows:
+        try:
+            a = json.loads(r["analysis_json"])
+            total += extract_puzzles_from_analysis(a, user_id=user_id)
+        except Exception:
+            continue
+    return total
+
+
+# ---- Shareable Read-Only Game Links ----
+def create_share_link(game_id: str, user_id: str = "local") -> Optional[str]:
+    init_db()
+    data = get_game(game_id, user_id=user_id)
+    if not data:
+        return None
+    share_id = hashlib.sha256(f"share:{game_id}".encode("utf-8")).hexdigest()[:12]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO shared_games (share_id, game_id, analysis_json, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (share_id) DO UPDATE SET analysis_json = EXCLUDED.analysis_json
+            """,
+            (share_id, game_id, json.dumps(data), now_iso),
+        )
+        conn.commit()
+    return share_id
+
+
+def get_shared_game(share_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT analysis_json FROM shared_games WHERE share_id = ?", (share_id,)
+        ).fetchone()
+    if not row:
+        return None
+    return json.loads(row["analysis_json"])

@@ -1,6 +1,8 @@
-import React from 'react';
-import { Lightbulb, RotateCcw, Sparkles, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Lightbulb, RotateCcw, Sparkles, ArrowRight, Eye, EyeOff, Clock, Loader2 } from 'lucide-react';
 import ClassificationBadge from './ClassificationBadge';
+import { apiFetch } from '../api';
+import { formatSecondsShort } from '../utils';
 
 export default function CoachCard({
   moveData = null,
@@ -14,12 +16,50 @@ export default function CoachCard({
   onShowHint,
   onNextMistake,
   onPreviewLine,
+  onPreviewPvMove,
   onApplyBestMove,
 }) {
+  const [aiText, setAiText] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+
+  useEffect(() => {
+    setAiText(null);
+  }, [moveData?.ply, customCoach?.san]);
   // Retry mode overlay card
   if (retryState?.active) {
     const { status, moveSan, bestMoveSan, message, hintActive, index, total } = retryState;
-    return (
+    const handleEnhanceCoach = async () => {
+    if (!activeMove) return;
+    setAiLoading(true);
+    try {
+      const r = await apiFetch('/api/coach/enhance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fen: activeMove.fenBefore || '',
+          playedSan: playedSan || '',
+          bestSan: bestSan || null,
+          classification: cls || 'good',
+          evalBefore: activeMove.evalBefore?.display || '0.00',
+          evalAfter: activeMove.evalAfter?.display || '0.00',
+          whyBest: coach.whyBest || '',
+          reasons: coach.reasons || [],
+        }),
+      });
+      const d = await r.json();
+      if (d?.enhanced && d.text) {
+        setAiText(`${d.text}`);
+      } else {
+        setAiText('Set GEMINI_API_KEY or OPENAI_API_KEY on the server to enable conversational AI coaching.');
+      }
+    } catch {
+      setAiText('Could not reach AI coach enhancer.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  return (
       <div className="rounded-lg bg-[#21201d] border border-[#81b64c]/50 p-3.5 animate-fade-in-up">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2">
@@ -84,7 +124,38 @@ export default function CoachCard({
   const activeMove = customCoach || moveData;
 
   if (!activeMove) {
-    return (
+    const handleEnhanceCoach = async () => {
+    if (!activeMove) return;
+    setAiLoading(true);
+    try {
+      const r = await apiFetch('/api/coach/enhance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fen: activeMove.fenBefore || '',
+          playedSan: playedSan || '',
+          bestSan: bestSan || null,
+          classification: cls || 'good',
+          evalBefore: activeMove.evalBefore?.display || '0.00',
+          evalAfter: activeMove.evalAfter?.display || '0.00',
+          whyBest: coach.whyBest || '',
+          reasons: coach.reasons || [],
+        }),
+      });
+      const d = await r.json();
+      if (d?.enhanced && d.text) {
+        setAiText(`${d.text}`);
+      } else {
+        setAiText('Set GEMINI_API_KEY or OPENAI_API_KEY on the server to enable conversational AI coaching.');
+      }
+    } catch {
+      setAiText('Could not reach AI coach enhancer.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  return (
       <div className="rounded-lg bg-[#21201d] border border-[#3d3a35] p-3.5">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-[#81b64c]/20 border border-[#81b64c]/40 flex items-center justify-center shrink-0">
@@ -114,6 +185,37 @@ export default function CoachCard({
   const bestSan = activeMove.bestMoveSan;
   const playedSan = activeMove.san;
   const showWhyDiff = coach.whyBest;
+
+  const handleEnhanceCoach = async () => {
+    if (!activeMove) return;
+    setAiLoading(true);
+    try {
+      const r = await apiFetch('/api/coach/enhance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fen: activeMove.fenBefore || '',
+          playedSan: playedSan || '',
+          bestSan: bestSan || null,
+          classification: cls || 'good',
+          evalBefore: activeMove.evalBefore?.display || '0.00',
+          evalAfter: activeMove.evalAfter?.display || '0.00',
+          whyBest: coach.whyBest || '',
+          reasons: coach.reasons || [],
+        }),
+      });
+      const d = await r.json();
+      if (d?.enhanced && d.text) {
+        setAiText(`${d.text}`);
+      } else {
+        setAiText('Set GEMINI_API_KEY or OPENAI_API_KEY on the server to enable conversational AI coaching.');
+      }
+    } catch {
+      setAiText('Could not reach AI coach enhancer.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   return (
     <div className="rounded-lg bg-[#21201d] border border-[#3d3a35] p-3.5 animate-fade-in-up">
@@ -194,30 +296,50 @@ export default function CoachCard({
       {(coach.bestLineSan?.length > 0 || coach.refutationSan?.length > 0) && (
         <div className="mt-2.5 pt-2.5 border-t border-[#34312d] space-y-1.5">
           {coach.bestLineSan?.length > 0 && bestSan && bestSan !== playedSan && (
-            <div className="flex items-center gap-1.5 text-[11px]">
+            <div className="flex items-start gap-1.5 text-[11px]">
               <span className="text-[#81b64c] font-bold shrink-0">Best line:</span>
-              <button
-                onClick={() => onPreviewLine?.('best')}
-                className="text-left font-mono text-[#dcd9d2] hover:text-[#9dd463] transition-colors truncate"
-                title="Click to see best move arrow"
-              >
-                {coach.bestLineSan.join(' ')}
-              </button>
+              <div className="flex flex-wrap gap-x-1 gap-y-0.5 font-mono">
+                {coach.bestLineSan.map((san, mi) => (
+                  <button
+                    key={mi}
+                    onClick={() => onPreviewPvMove?.(activeMove.fenBefore, coach.bestLineSan.slice(0, mi + 1), `Best line: ${coach.bestLineSan.slice(0, mi + 1).join(' ')}`)}
+                    className="text-[#dcd9d2] hover:text-[#9dd463] hover:underline transition-colors"
+                    title="Click to preview this move on the board"
+                  >
+                    {san}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {coach.refutationSan?.length > 0 && (
-            <div className="flex items-center gap-1.5 text-[11px]">
+            <div className="flex items-start gap-1.5 text-[11px]">
               <span className="text-[#ee6b5b] font-bold shrink-0">Punishment:</span>
-              <span className="font-mono text-[#d4a5a0] truncate">
-                {coach.refutationSan.join(' ')}
-              </span>
+              <div className="flex flex-wrap gap-x-1 gap-y-0.5 font-mono">
+                {coach.refutationSan.map((san, mi) => (
+                  <button
+                    key={mi}
+                    onClick={() => onPreviewPvMove?.(activeMove.fenAfter, coach.refutationSan.slice(0, mi + 1), `Punishment: ${coach.refutationSan.slice(0, mi + 1).join(' ')}`)}
+                    className="text-[#d4a5a0] hover:text-[#ff8f85] hover:underline transition-colors"
+                    title="Click to preview opponent's punishment on the board"
+                  >
+                    {san}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
       )}
 
+      {aiText && (
+        <div className="mt-2.5 rounded-md bg-[#5c8bb0]/15 border border-[#5c8bb0]/40 px-3 py-2 text-xs text-[#d6e8f6] leading-relaxed">
+          {aiText}
+        </div>
+      )}
+
       {/* Action buttons */}
-      <div className="flex flex-wrap gap-2 mt-3">
+      <div className="flex flex-wrap items-center gap-2 mt-3">
         {canRetry && (
           <button
             onClick={onRetryMove}
@@ -235,6 +357,21 @@ export default function CoachCard({
             {showBestArrow ? <EyeOff size={13} /> : <Eye size={13} />}
             {showBestArrow ? 'Hide Best' : 'Show Best'}
           </button>
+        )}
+        <button
+          onClick={handleEnhanceCoach}
+          disabled={aiLoading}
+          className="cc-btn-secondary px-2.5 py-1.5 rounded-md text-xs flex items-center gap-1"
+          title="Ask AI coach for conversational explanation (optional server API key)"
+        >
+          {aiLoading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} className="text-[#f7c631]" />}
+          AI
+        </button>
+        {activeMove.timeSpentSec != null && (
+          <span className="inline-flex items-center gap-1 text-[10px] text-[#9b9892] font-mono">
+            <Clock size={10} />
+            {formatSecondsShort(activeMove.timeSpentSec)}
+          </span>
         )}
         {activeMove.winLoss > 0.4 && (
           <span className="ml-auto self-center text-[10px] text-[#8d8a84]">

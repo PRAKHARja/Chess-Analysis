@@ -1,6 +1,7 @@
 import React from 'react';
-import { RotateCcw, Award, TrendingUp, BookOpen } from 'lucide-react';
+import { RotateCcw, Award, TrendingUp, BookOpen, Share2, Download, Clock } from 'lucide-react';
 import ClassificationBadge from './ClassificationBadge';
+import { formatSecondsShort } from '../utils';
 
 const REVIEW_ROWS = [
   { key: 'brilliant', label: 'Brilliant' },
@@ -19,6 +20,8 @@ export default function GameReviewPanel({
   analysis,
   onJumpToClassification,
   onStartRetryAll,
+  onShareGame,
+  onDownloadPgn,
   mistakeCount = 0,
 }) {
   if (!analysis) {
@@ -202,6 +205,50 @@ export default function GameReviewPanel({
           <span>Avg CPL: {w.avgCpLoss} (W) / {b.avgCpLoss} (B)</span>
           <span>Depth {meta.depth}</span>
         </div>
+      </div>
+
+      {/* Time Management Stats (when clock annotations exist) */}
+      {(w.timeStats?.hasClock || b.timeStats?.hasClock) && (
+        <div className="rounded-lg bg-[#21201d] border border-[#3d3a35] p-3 space-y-2">
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#8d8a84]">
+            <Clock size={12} className="text-[#f7c631]" />
+            Time Management
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-center text-[11px]">
+            <div className="rounded bg-[#292723] p-2">
+              <div className="text-[10px] text-[#9b9892]">White Avg/Move</div>
+              <div className="font-bold text-white">{formatSecondsShort(w.timeStats?.avgTimeSec)}</div>
+              <div className="text-[10px] text-[#f59c99]">
+                {w.timeStats?.timeTroubleBlunders || 0} time trouble · {w.timeStats?.rushedBlunders || 0} rushed
+              </div>
+            </div>
+            <div className="rounded bg-[#292723] p-2">
+              <div className="text-[10px] text-[#9b9892]">Black Avg/Move</div>
+              <div className="font-bold text-white">{formatSecondsShort(b.timeStats?.avgTimeSec)}</div>
+              <div className="text-[10px] text-[#f59c99]">
+                {b.timeStats?.timeTroubleBlunders || 0} time trouble · {b.timeStats?.rushedBlunders || 0} rushed
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share & Export PGN */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          onClick={onShareGame}
+          className="cc-btn-secondary py-2 px-3 rounded-lg text-xs flex items-center justify-center gap-1.5"
+        >
+          <Share2 size={13} className="text-[#81b64c]" />
+          Share Link
+        </button>
+        <button
+          onClick={onDownloadPgn}
+          className="cc-btn-secondary py-2 px-3 rounded-lg text-xs flex items-center justify-center gap-1.5"
+        >
+          <Download size={13} />
+          Export PGN
+        </button>
       </div>
     </div>
   );

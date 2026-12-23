@@ -253,3 +253,64 @@ async def fetch_lichess_games(username: str, limit: int = 25) -> List[Dict[str, 
                 }
             )
         return results
+
+
+_EXPLORER_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+async def fetch_opening_explorer(fen: str, source: str = "masters") -> Dict[str, Any]:
+    """Fetch top opening replies with W/D/B statistics from Lichess public Explorer API."""
+    key = f"{source}:{fen.strip()}"
+    if key in _EXPLORER_CACHE:
+        return _EXPLORER_CACHE[key]
+
+    base = "https://explorer.lichess.ovh/masters" if source == "masters" else "https://explorer.lichess.ovh/lichess"
+    params: Dict[str, str] = {"fen": fen.strip(), "moves": "8", "topGames": "0", "recentGames": "0"}
+    if source != "masters":
+        params["ratings"] = "1600,1800,2000,2200,2500"
+        params["speeds"] = "blitz,rapid,classical"
+
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
+        resp = await client.get(base, params=params)
+        if resp.status_code != 200:
+            return {"source": source, "opening": None, "total": 0, "moves": []}
+        data = resp.json()
+
+    w_tot = int(data.get("white", 0))
+    d_tot = int(data.get("draws", 0))
+    b_tot = int(data.get("black", 0))
+    total = w_tot + d_tot + b_tot
+    moves = []
+    for m in (data.get("moves") or [])[:8]:
+        mw = int(m.get("white", 0))
+        md = int(m.get("draws", 0))
+        mb = int(m.get("black", 0))
+        mt = mw + md + mb
+        if mt == 0:
+            continue
+        moves.append(
+            {
+                "san": m.get("san"),
+                "uci": m.get("uci"),
+                "games": mt,
+                "whitePct": round((mw / mt) * 100.0, 1),
+                "drawPct": round((md / mt) * 100.0, 1),
+                "blackPct": round((mb / mt) * 100.0, 1),
+                "avgRating": m.get("averageRating"),
+            }
+        )
+
+    result = {
+        "source": source,
+        "opening": data.get("opening"),
+        "total": total,
+        "whitePct": round((w_tot / total) * 100.0, 1) if total else 0,
+        "drawPct": round((d_tot / total) * 100.0, 1) if total else 0,
+        "blackPct": round((b_tot / total) * 100.0, 1) if total else 0,
+        "moves": moves,
+    }
+    if len(_EXPLORER_CACHE) > 400:
+        _EXPLORER_CACHE.clear()
+    _EXPLORER_CACHE[key] = result
+    return result

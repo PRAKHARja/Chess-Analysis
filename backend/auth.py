@@ -13,8 +13,10 @@ from db import (
     create_user,
     delete_session,
     get_user_by_email,
+    get_user_by_id,
     get_user_by_session_token,
     migrate_local_data_to_user,
+    update_user_password,
 )
 
 
@@ -126,3 +128,12 @@ def logout_account(authorization: Optional[str]) -> None:
     token = _extract_token(authorization)
     if token:
         delete_session(token)
+
+
+def change_account_password(user_id: str, email: str, old_password: str, new_password: str) -> None:
+    if len(new_password) < 6:
+        raise ValueError("New password must be at least 6 characters.")
+    row = get_user_by_email(email)
+    if not row or not verify_password(old_password, row["password_hash"]):
+        raise ValueError("Current password is incorrect.")
+    update_user_password(user_id, hash_password(new_password))

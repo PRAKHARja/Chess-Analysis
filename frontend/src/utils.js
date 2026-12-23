@@ -187,3 +187,48 @@ export function pvToArrowMoves(fen, pvUci) {
   }
   return res;
 }
+
+export function buildAnnotatedPgn(analysis) {
+  if (!analysis?.moves?.length) return analysis?.pgn || '';
+  const meta = analysis.meta || {};
+  const nagMap = {
+    brilliant: '$3',
+    great: '$1',
+    inaccuracy: '$6',
+    mistake: '$2',
+    miss: '$4',
+    blunder: '$4',
+  };
+  const headers = [
+    `[Event "${meta.event || 'ChessReview Game'}"]`,
+    `[Site "${meta.site || 'ChessReview'}"]`,
+    `[Date "${meta.date || '????.??.??'}"]`,
+    `[White "${meta.white || 'White'}"]`,
+    `[Black "${meta.black || 'Black'}"]`,
+    `[Result "${meta.result || '*'}"]`,
+  ];
+  if (meta.whiteElo) headers.push(`[WhiteElo "${meta.whiteElo}"]`);
+  if (meta.blackElo) headers.push(`[BlackElo "${meta.blackElo}"]`);
+  if (analysis.opening?.eco) headers.push(`[ECO "${analysis.opening.eco}"]`);
+  if (analysis.opening?.name) headers.push(`[Opening "${analysis.opening.name}"]`);
+
+  const tokens = [];
+  for (const mv of analysis.moves) {
+    const prefix = mv.color === 'white' ? `${mv.moveNumber}. ` : '';
+    const nag = nagMap[mv.classification] ? ` ${nagMap[mv.classification]}` : '';
+    const evalStr = mv.evalAfter?.display ? `[%eval ${mv.evalAfter.display}]` : '';
+    const clkStr = mv.clock ? ` [%clk ${mv.clock}]` : '';
+    const why = mv.coach?.whyBest ? ` ${mv.coach.whyBest.replace(/[{}]/g, '')}` : '';
+    const comment = ` { ${evalStr}${clkStr}${why} }`;
+    tokens.push(`${prefix}${mv.san}${nag}${comment}`);
+  }
+  return `${headers.join('\n')}\n\n${tokens.join(' ')} ${meta.result || '*'}\n`;
+}
+
+export function formatSecondsShort(sec) {
+  if (sec == null) return '—';
+  if (sec < 60) return `${Number(sec).toFixed(1)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m ${s}s`;
+}

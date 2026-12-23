@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cpu, ShieldAlert, Loader2, Sparkles } from 'lucide-react';
+import { Cpu, ShieldAlert, Loader2, Sparkles, Swords } from 'lucide-react';
 import { formatEvalShort } from '../utils';
 
 export default function EngineLines({
@@ -14,9 +14,15 @@ export default function EngineLines({
   engineName = 'Stockfish 19',
   onHoverLine,
   onClickMove,
+  onPreviewPvSequence,
   onExplainCurrentMove,
   canExplainCustom = false,
   explainingCustom = false,
+  playVsEngine = false,
+  playLevel = 'medium',
+  onTogglePlayVsEngine,
+  onChangePlayLevel,
+  currentFen,
 }) {
   return (
     <div className="space-y-2.5">
@@ -106,16 +112,18 @@ export default function EngineLines({
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap gap-x-1.5 gap-y-0.5 text-[12px] font-mono">
-                    {(line.pvSan || []).slice(0, 7).map((san, mi) => (
+                    {(line.pvSan || []).slice(0, 8).map((san, mi) => (
                       <button
                         key={mi}
-                        onClick={() => mi === 0 && onClickMove?.(line.pvUci?.[0])}
-                        className={`transition-colors ${
-                          mi === 0
-                            ? 'font-bold text-white hover:text-[#9dd463] cursor-pointer'
-                            : 'text-[#b9b5ac] cursor-default'
+                        onClick={() =>
+                          onPreviewPvSequence
+                            ? onPreviewPvSequence(currentFen, line.pvSan.slice(0, mi + 1), `Line ${idx + 1}: ${line.pvSan.slice(0, mi + 1).join(' ')}`)
+                            : mi === 0 && onClickMove?.(line.pvUci?.[0])
+                        }
+                        className={`transition-colors hover:text-[#9dd463] hover:underline cursor-pointer ${
+                          mi === 0 ? 'font-bold text-white' : 'text-[#b9b5ac]'
                         }`}
-                        title={mi === 0 ? `Play ${san} on board` : undefined}
+                        title={`Step to ${san} on board`}
                       >
                         {san}
                       </button>
@@ -130,6 +138,38 @@ export default function EngineLines({
             );
           })
         )}
+      </div>
+
+      {/* Play vs Stockfish from current position (Endgame / Conversion Drill) */}
+      <div className="rounded-lg bg-[#21201d] border border-[#3d3a35] px-2.5 py-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Swords size={14} className={playVsEngine ? 'text-[#81b64c]' : 'text-[#9b9892]'} />
+          <span className="text-[11px] font-semibold text-[#e8e6e3] truncate">
+            {playVsEngine ? 'Playing vs Stockfish' : 'Practice vs Stockfish'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <select
+            value={playLevel}
+            onChange={(e) => onChangePlayLevel?.(e.target.value)}
+            className="bg-[#2a2825] border border-[#45423d] rounded px-1.5 py-1 text-[10px] font-bold text-white focus:outline-none"
+          >
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+            <option value="max">Max</option>
+          </select>
+          <button
+            onClick={onTogglePlayVsEngine}
+            className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+              playVsEngine
+                ? 'bg-[#ca3431]/25 border border-[#ca3431]/50 text-[#f5b4b2]'
+                : 'cc-btn-primary'
+            }`}
+          >
+            {playVsEngine ? 'Stop' : 'Play'}
+          </button>
+        </div>
       </div>
 
       {/* Threat Readout */}

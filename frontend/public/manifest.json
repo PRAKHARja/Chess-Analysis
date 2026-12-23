@@ -1,0 +1,17 @@
+{
+  "name": "ChessReview — Game Analyzer",
+  "short_name": "ChessReview",
+  "description": "Chess.com-style game analyzer, coach, dashboard & puzzle trainer powered by Stockfish.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#302e2b",
+  "theme_color": "#81b64c",
+  "icons": [
+    {
+      "src": "/pieces/wN.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

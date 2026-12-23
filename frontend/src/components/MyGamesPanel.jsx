@@ -29,9 +29,11 @@ export default function MyGamesPanel({
   games = [],
   loading = false,
   syncing = false,
+  batchStatus = null,
   onOpenConnect,
   onSyncNow,
   onAnalyzeGame,
+  onBatchReview,
   onOpenAnalyzedGame,
   onMarkAllSeen,
 }) {
@@ -189,13 +191,29 @@ export default function MyGamesPanel({
         )}
 
         {/* Auto-analyzing live indicator */}
-        {account.autoAnalyzing && (
+        {(account.autoAnalyzing || batchStatus?.active) && (
           <div className="flex items-center gap-2 px-2 py-1.5 rounded bg-[#81b64c]/15 border border-[#81b64c]/40 text-[11px] text-[#c9e6a8]">
             <Loader2 size={12} className="animate-spin text-[#81b64c] shrink-0" />
             <span className="truncate">
-              Auto-reviewing: <strong>{account.currentAutoGame}</strong>
+              {batchStatus?.active
+                ? `Batch reviewing ${batchStatus.current}/${batchStatus.total}...`
+                : <>Auto-reviewing: <strong>{account.currentAutoGame}</strong></>}
             </span>
           </div>
+        )}
+
+        {/* Quick Batch Review Unreviewed Games */}
+        {!batchStatus?.active && games.some((g) => !g.analyzed_game_id) && (
+          <button
+            onClick={() => {
+              const queue = games.filter((g) => !g.analyzed_game_id).slice(0, 5);
+              onBatchReview?.(queue);
+            }}
+            className="w-full py-1.5 px-2.5 rounded-md bg-[#2d2b27] hover:bg-[#3a3732] border border-[#45423d] text-[11px] font-bold text-[#b5e484] flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Sparkles size={12} />
+            Review Recent ({Math.min(5, games.filter((g) => !g.analyzed_game_id).length)} games)
+          </button>
         )}
 
         {account.lastError && (

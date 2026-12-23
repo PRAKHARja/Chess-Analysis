@@ -27,6 +27,9 @@ export default function AuthModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [oldPw, setOldPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [showPwForm, setShowPwForm] = useState(false);
   const wasOpenRef = useRef(false);
   const mouseDownOnBackdropRef = useRef(false);
 
@@ -214,6 +217,59 @@ export default function AuthModal({
                 Import Backup
                 <input type="file" accept=".json" onChange={handleImport} className="hidden" />
               </label>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowPwForm((v) => !v)}
+                className="text-xs font-semibold text-[#9dd463] hover:underline"
+              >
+                {showPwForm ? 'Hide password change' : 'Change password'}
+              </button>
+              {showPwForm && (
+                <div className="mt-2 space-y-2 rounded-lg bg-[#21201d] border border-[#3d3a35] p-3">
+                  <input
+                    type="password"
+                    value={oldPw}
+                    onChange={(e) => setOldPw(e.target.value)}
+                    placeholder="Current password"
+                    className="w-full px-3 py-1.5 rounded bg-[#1d1c19] border border-[#45423d] text-xs text-white focus:outline-none focus:border-[#81b64c]"
+                  />
+                  <input
+                    type="password"
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    placeholder="New password (min 6 chars)"
+                    className="w-full px-3 py-1.5 rounded bg-[#1d1c19] border border-[#45423d] text-xs text-white focus:outline-none focus:border-[#81b64c]"
+                  />
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={async () => {
+                      setError('');
+                      setMessage('');
+                      const r = await apiFetch('/api/auth/change-password', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ oldPassword: oldPw, newPassword: newPw }),
+                      });
+                      const d = await r.json();
+                      if (!r.ok) {
+                        setError(d.detail || 'Could not change password.');
+                      } else {
+                        setMessage('Password updated!');
+                        setOldPw('');
+                        setNewPw('');
+                        setShowPwForm(false);
+                      }
+                    }}
+                    className="cc-btn-primary w-full py-1.5 rounded text-xs"
+                  >
+                    Update Password
+                  </button>
+                </div>
+              )}
             </div>
 
             {message && (

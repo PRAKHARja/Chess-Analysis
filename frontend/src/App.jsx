@@ -27,6 +27,7 @@ import {
   BarChart3,
   Sun,
   User,
+  Puzzle,
 } from 'lucide-react';
 import { apiFetch, getAuthToken, setAuthToken } from './api';
 import ChessBoard from './components/ChessBoard';
@@ -43,10 +44,13 @@ import ConnectAccountModal from './components/ConnectAccountModal';
 import DashboardView from './components/DashboardView';
 import DailyReportView from './components/DailyReportView';
 import AuthModal from './components/AuthModal';
+import OpeningExplorer from './components/OpeningExplorer';
+import PuzzleTrainerView from './components/PuzzleTrainerView';
 import {
   BOARD_THEMES,
   SAMPLE_GAMES,
   START_FEN,
+  buildAnnotatedPgn,
   formatClock,
   getCapturedAndMaterial,
   uciToFromTo,
@@ -68,6 +72,12 @@ export default function App() {
   const [authUser, setAuthUser] = useState(null);
   const [showDashboard, setShowDashboard] = useState(false);
   const [showDaily, setShowDaily] = useState(false);
+  const [showPuzzles, setShowPuzzles] = useState(false);
+  const [duePuzzlesCount, setDuePuzzlesCount] = useState(0);
+  const [batchStatus, setBatchStatus] = useState(null);
+  const [playVsEngine, setPlayVsEngine] = useState(false);
+  const [playLevel, setPlayLevel] = useState('medium');
+  const [pvPreviewLabel, setPvPreviewLabel] = useState('');
   const [isPlaying, setIsPlaying] = useState(false);
 
   // Connected Chess.com account & live synced games state
@@ -152,7 +162,7 @@ export default function App() {
     }
   }, [loadMyGames]);
 
-  // Check backend engine health + restore login session + load connected Chess.com account on mount
+  // Check backend engine health + restore login session + load shared link if ?share=<id>
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
@@ -160,6 +170,22 @@ export default function App() {
         if (d?.engine) setEngineInfo(d.engine);
       })
       .catch(() => {});
+
+    const params = new URLSearchParams(window.location.search);
+    const shareId = params.get('share');
+    if (shareId) {
+      fetch(`/api/share/${encodeURIComponent(shareId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.moves) {
+            setAnalysis(d);
+            setCurrentPly(0);
+            setActiveTab('review');
+            setToast({ message: `Opened shared game: ${d.meta?.white} vs ${d.meta?.black}` });
+          }
+        })
+        .catch(() => {});
+    }
 
     const init = async () => {
       if (getAuthToken()) {
@@ -176,6 +202,12 @@ export default function App() {
         }
       }
       refreshAccount(false);
+      apiFetch('/api/puzzles?dueOnly=true&limit=1')
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.stats) setDuePuzzlesCount(d.stats.due || 0);
+        })
+        .catch(() => {});
     };
     init();
   }, [refreshAccount]);
@@ -542,6 +574,9 @@ export default function App() {
       setRetryState(null);
       setShowDashboard(false);
       setShowDaily(false);
+      setShowPuzzles(false);
+      setPlayVsEngine(false);
+      setPvPreviewLabel('');
 
       if (retryPly && data.moves?.[retryPly - 1]) {
         const mv = data.moves[retryPly - 1];
@@ -680,10 +715,110 @@ export default function App() {
       isCheckmate: chess.isCheckmate(),
     });
     setCustomCoach(null);
+    setPvPreviewLabel('');
+    const nextFen = chess.fen();
     setExploreHistory((prev) => [...prev, { from, to, san: moved.san, uci, fenBefore: displayedFen }]);
-    setExploreFen(chess.fen());
+    setExploreFen(nextFen);
     if (activeTab === 'review') setActiveTab('engine');
+
+    // Play vs Stockfish automatic reply when enabled
+    if (playVsEngine && !chess.isGameOver()) {
+      apiFetch('/api/engine/play-move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fen: nextFen, level: playLevel }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.moveUci && d.fenAfter) {
+            const mv = uciToFromTo(d.moveUci);
+            if (mv) {
+              setExploreHistory((prev) => [
+                ...prev,
+                { from: mv.from, to: mv.to, san: d.moveSan, uci: d.moveUci, fenBefore: nextFen },
+              ]);
+              setExploreFen(d.fenAfter);
+              playMoveSound({ isCheck: d.fenAfter.includes('+') });
+            }
+          }
+        })
+        .catch(() => {});
+    }
     return true;
+  };
+
+  // Interactive PV line stepping: jump to any move inside Best line / Punishment / Engine line
+  const handlePreviewPvSequence = (startFen, sanList, label) => {
+    if (!startFen || !sanList?.length) return;
+    try {
+      const ch = new Chess(startFen);
+      const hist = [];
+      for (const san of sanList) {
+        const fenBefore = ch.fen();
+        const mv = ch.move(san);
+        if (!mv) break;
+        hist.push({ from: mv.from, to: mv.to, san: mv.san, uci: `${mv.from}${mv.to}${mv.promotion || ''}`, fenBefore });
+      }
+      if (hist.length > 0) {
+        setIsPlaying(false);
+        setExploreHistory(hist);
+        setExploreFen(ch.fen());
+        setPvPreviewLabel(label || 'Previewing line');
+        playMoveSound({ isCapture: false });
+      }
+    } catch {
+      // ignore invalid PV
+    }
+  };
+
+  const handleShareGame = async () => {
+    if (!analysis?.id) return;
+    try {
+      const r = await apiFetch(`/api/share/${encodeURIComponent(analysis.id)}`, { method: 'POST' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Could not create share link.');
+      const url = `${window.location.origin}/?share=${d.shareId}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        setToast({ message: 'Share link copied to clipboard!' });
+      } catch {
+        setToast({ message: `Share link: ${url}` });
+      }
+    } catch (e) {
+      setErrorMsg(e.message || 'Share failed.');
+    }
+  };
+
+  const handleDownloadPgn = () => {
+    if (!analysis) return;
+    const pgnOut = buildAnnotatedPgn(analysis);
+    const blob = new Blob([pgnOut], { type: 'application/x-chess-pgn' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(analysis.meta?.white || 'white').replace(/\s+/g, '_')}_vs_${(analysis.meta?.black || 'black').replace(/\s+/g, '_')}.pgn`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setToast({ message: 'Annotated PGN downloaded!' });
+  };
+
+  const handleBatchReview = async (queue) => {
+    if (!queue?.length) return;
+    setBatchStatus({ active: true, current: 0, total: queue.length });
+    for (let i = 0; i < queue.length; i++) {
+      setBatchStatus({ active: true, current: i + 1, total: queue.length });
+      const g = queue[i];
+      await startAnalysis({
+        pgn: g.pgn,
+        source: 'chesscom',
+        sourceUrl: g.url,
+        depthOverride: Math.min(10, account?.settings?.defaultDepth || 10),
+      });
+    }
+    setBatchStatus(null);
+    loadMyGames(true);
+    refreshAccount(true);
+    setToast({ message: `Batch review finished (${queue.length} games)!` });
   };
 
   // Explain the last exploration move with Coach reasoning
@@ -835,8 +970,30 @@ export default function App() {
             <div className="hidden md:flex items-center gap-1.5">
               <button
                 onClick={() => {
+                  setShowPuzzles((v) => !v);
+                  setShowDaily(false);
+                  setShowDashboard(false);
+                }}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
+                  showPuzzles
+                    ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
+                    : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
+                }`}
+                title="Spaced-repetition puzzles built from your own mistakes"
+              >
+                <Puzzle size={14} className="text-[#9dd463]" />
+                <span>Puzzles</span>
+                {duePuzzlesCount > 0 && (
+                  <span className="px-1.5 rounded-full bg-[#81b64c] text-white text-[9px] font-extrabold">
+                    {duePuzzlesCount}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => {
                   setShowDaily((v) => !v);
                   setShowDashboard(false);
+                  setShowPuzzles(false);
                 }}
                 className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
                   showDaily
@@ -852,6 +1009,7 @@ export default function App() {
                 onClick={() => {
                   setShowDashboard((v) => !v);
                   setShowDaily(false);
+                  setShowPuzzles(false);
                 }}
                 className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
                   showDashboard
@@ -996,8 +1154,29 @@ export default function App() {
         <div className="md:hidden px-2.5 pb-2 pt-0.5 flex items-center gap-1.5 overflow-x-auto border-t border-[#2d2b27]">
           <button
             onClick={() => {
+              setShowPuzzles((v) => !v);
+              setShowDaily(false);
+              setShowDashboard(false);
+            }}
+            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap shrink-0 ${
+              showPuzzles
+                ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
+                : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3]'
+            }`}
+          >
+            <Puzzle size={12} className="text-[#9dd463]" />
+            Puzzles
+            {duePuzzlesCount > 0 && (
+              <span className="px-1 rounded-full bg-[#81b64c] text-white text-[9px] font-extrabold">
+                {duePuzzlesCount}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => {
               setShowDaily((v) => !v);
               setShowDashboard(false);
+              setShowPuzzles(false);
             }}
             className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap shrink-0 ${
               showDaily
@@ -1105,8 +1284,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Layout or Full-View Dashboard / Daily Report */}
-      {showDaily ? (
+      {/* Main Layout or Full-View Puzzles / Dashboard / Daily Report */}
+      {showPuzzles ? (
+        <PuzzleTrainerView
+          onBack={() => setShowPuzzles(false)}
+          onOpenGame={(gameId) => loadSavedGame(gameId)}
+        />
+      ) : showDaily ? (
         <DailyReportView
           onBack={() => setShowDaily(false)}
           onOpenGame={(gameId) => loadSavedGame(gameId)}
@@ -1239,11 +1423,14 @@ export default function App() {
                     setExploreFen(null);
                     setExploreHistory([]);
                     setCustomCoach(null);
+                    setPvPreviewLabel('');
+                    setPlayVsEngine(false);
                   }}
-                  className="px-2.5 py-1.5 rounded-md bg-[#5c8bb0]/25 border border-[#5c8bb0]/50 text-[#cde3f5] text-xs font-semibold flex items-center gap-1 hover:bg-[#5c8bb0]/40"
+                  className="px-2.5 py-1.5 rounded-md bg-[#5c8bb0]/25 border border-[#5c8bb0]/50 text-[#cde3f5] text-xs font-semibold flex items-center gap-1 hover:bg-[#5c8bb0]/40 whitespace-nowrap"
+                  title={pvPreviewLabel || 'Return to game line'}
                 >
                   <Undo2 size={13} />
-                  Back to game
+                  {pvPreviewLabel ? 'Exit preview' : 'Back to game'}
                 </button>
               )}
               <button
@@ -1361,6 +1548,7 @@ export default function App() {
                 onApplyBestMove={handleRevealRetry}
                 onNextMistake={handleNextRetry}
                 onPreviewLine={() => setShowBestArrow(true)}
+                onPreviewPvMove={handlePreviewPvSequence}
               />
             )}
 
@@ -1371,9 +1559,11 @@ export default function App() {
                 games={myGames}
                 loading={loadingMyGames}
                 syncing={syncingNow || Boolean(account?.syncing)}
+                batchStatus={batchStatus}
                 onOpenConnect={() => setConnectOpen(true)}
                 onSyncNow={handleManualSync}
                 onAnalyzeGame={handleAnalyzeSyncedGame}
+                onBatchReview={handleBatchReview}
                 onOpenAnalyzedGame={handleOpenAnalyzedSyncedGame}
                 onMarkAllSeen={handleMarkAllSeen}
               />
@@ -1387,6 +1577,8 @@ export default function App() {
                 onStartRetryAll={() =>
                   mistakePlies.length && startRetryAt(mistakePlies[0], mistakePlies)
                 }
+                onShareGame={handleShareGame}
+                onDownloadPgn={handleDownloadPgn}
               />
             )}
 
@@ -1401,25 +1593,40 @@ export default function App() {
             )}
 
             {activeTab === 'engine' && (
-              <EngineLines
-                lines={displayedLines}
-                depth={liveDepth}
-                onChangeDepth={setLiveDepth}
-                showThreat={showThreat}
-                onToggleThreat={() => setShowThreat((v) => !v)}
-                threat={liveResult.threat}
-                loading={liveResult.loading}
-                isOffLine={isOffLine}
-                engineName={engineInfo?.name || 'Stockfish 19'}
-                onHoverLine={setHoveredLine}
-                onClickMove={(uci) => {
-                  const mv = uciToFromTo(uci);
-                  if (mv) handleBoardMove(mv.from, mv.to, mv.promotion);
-                }}
-                canExplainCustom={exploreHistory.length > 0}
-                explainingCustom={explainingCustom}
-                onExplainCurrentMove={handleExplainCustomMove}
-              />
+              <div className="space-y-3">
+                <EngineLines
+                  lines={displayedLines}
+                  depth={liveDepth}
+                  onChangeDepth={setLiveDepth}
+                  showThreat={showThreat}
+                  onToggleThreat={() => setShowThreat((v) => !v)}
+                  threat={liveResult.threat}
+                  loading={liveResult.loading}
+                  isOffLine={isOffLine}
+                  engineName={engineInfo?.name || 'Stockfish 19'}
+                  currentFen={displayedFen}
+                  onHoverLine={setHoveredLine}
+                  onPreviewPvSequence={handlePreviewPvSequence}
+                  onClickMove={(uci) => {
+                    const mv = uciToFromTo(uci);
+                    if (mv) handleBoardMove(mv.from, mv.to, mv.promotion);
+                  }}
+                  canExplainCustom={exploreHistory.length > 0}
+                  explainingCustom={explainingCustom}
+                  onExplainCurrentMove={handleExplainCustomMove}
+                  playVsEngine={playVsEngine}
+                  playLevel={playLevel}
+                  onTogglePlayVsEngine={() => setPlayVsEngine((v) => !v)}
+                  onChangePlayLevel={setPlayLevel}
+                />
+                <OpeningExplorer
+                  fen={displayedFen}
+                  onPlayMove={(uci) => {
+                    const mv = uciToFromTo(uci);
+                    if (mv) handleBoardMove(mv.from, mv.to, mv.promotion);
+                  }}
+                />
+              </div>
             )}
 
             {activeTab === 'history' && (

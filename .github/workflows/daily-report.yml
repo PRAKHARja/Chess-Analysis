@@ -1,0 +1,26 @@
+name: Daily 8 AM Chess Report
+
+on:
+  schedule:
+    # 02:30 UTC = 08:00 AM IST every day
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-daily-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Render & trigger morning report
+        env:
+          APP_URL: ${{ secrets.CHESSREVIEW_APP_URL || 'https://chess-analysis-a6a4.onrender.com' }}
+          CRON_SECRET: ${{ secrets.DAILY_CRON_SECRET || '' }}
+        run: |
+          echo "Waking up $APP_URL..."
+          curl -fsS --max-time 60 "$APP_URL/api/health" || true
+          sleep 5
+          echo "Triggering daily morning report..."
+          if [ -n "$CRON_SECRET" ]; then
+            curl -fsS -X POST --max-time 180 -H "X-Cron-Secret: $CRON_SECRET" "$APP_URL/api/daily-reports/trigger-cloud"
+          else
+            curl -fsS -X POST --max-time 180 "$APP_URL/api/daily-reports/trigger-cloud"
+          fi

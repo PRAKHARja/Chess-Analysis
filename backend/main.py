@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from auth import (
+    change_account_password,
     get_effective_user_id,
     get_optional_user,
     login_account,
@@ -31,6 +32,7 @@ from classifier import (
     classify_move,
     detect_phase,
     net_material,
+    parse_clock_seconds,
     score_to_mover_cp,
     score_to_mover_win_pct,
     summarize_player,
@@ -38,16 +40,21 @@ from classifier import (
 from daily_report import default_yesterday_str, generate_daily_report
 from dashboard import compute_dashboard
 from db import (
+    backfill_puzzles_for_user,
     clear_chesscom_games,
     count_new_chesscom_games,
     count_total_chesscom_games,
+    create_share_link,
     delete_game,
     delete_setting,
     export_user_data,
+    extract_puzzles_from_analysis,
     get_account_settings,
     get_daily_report,
     get_db_info,
     get_game,
+    get_puzzle_stats,
+    get_shared_game,
     import_user_data,
     init_db,
     link_chesscom_game_analysis,
@@ -55,9 +62,11 @@ from db import (
     list_chesscom_games,
     list_daily_reports,
     list_games,
+    list_puzzles,
     make_game_id,
     mark_all_chesscom_games_seen,
     mark_chesscom_game_seen,
+    record_puzzle_result,
     save_game,
     set_setting,
     upsert_chesscom_games,
@@ -69,8 +78,10 @@ from importers import (
     fetch_chesscom_games,
     fetch_chesscom_profile,
     fetch_lichess_games,
+    fetch_opening_explorer,
     parse_pgn_meta,
 )
+from notifier import send_daily_notifications
 from openings import detect_opening, is_book_ply
 
 app = FastAPI(title="Chess Analyzer API", version="1.0.0")
@@ -299,6 +310,31 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ChangePasswordRequest(BaseModel):
+    oldPassword: str
+    newPassword: str
+
+
+class PuzzleAttemptRequest(BaseModel):
+    success: bool
+
+
+class PlayEngineMoveRequest(BaseModel):
+    fen: str
+    level: str = "medium"
+
+
+class EnhanceCoachRequest(BaseModel):
+    fen: str
+    playedSan: str
+    bestSan: Optional[str] = None
+    classification: str
+    evalBefore: str
+    evalAfter: str
+    whyBest: str
+    reasons: List[str] = []
+
+
 class AnalyzeGameRequest(BaseModel):
     pgn: str
     depth: int = Field(default=13, ge=8, le=22)
@@ -444,10 +480,18 @@ def _run_full_game_analysis_sync(
             "eval": lines[0]["score"]["display"] if lines else "0.00",
         })
 
-    # Classify & explain every move
+    # Classify & explain every move (with time-management tracking & tactical boost)
     analyzed_moves: List[Dict[str, Any]] = []
     board = chess.Board(start_fen)
     opp_prev_win_loss = 0.0
+    prev_clk_sec: Dict[str, Optional[float]] = {"white": None, "black": None}
+    tc_raw = str(meta.get("timeControl") or "")
+    tc_inc = 0.0
+    if "+" in tc_raw:
+        try:
+            tc_inc = float(tc_raw.split("+", 1)[1])
+        except ValueError:
+            tc_inc = 0.0
 
     for i, mv in enumerate(moves_list):
         ply = i + 1
@@ -470,6 +514,22 @@ def _run_full_game_analysis_sync(
         win_after = score_to_mover_win_pct(score_after, mover_is_white)
         cp_before = score_to_mover_cp(score_before, mover_is_white)
         cp_after = score_to_mover_cp(score_after, mover_is_white)
+
+        # Tactical mate-detection boost on sharp swings for local/non-cloud CPUs
+        if (not is_cloud) and abs(cp_before - cp_after) >= 220 and score_after["type"] != "mate" and not board.is_game_over():
+            try:
+                boosted = stockfish.analyse_position(
+                    board.fen(), depth=min(depth + 2, 16), multipv=2, time_limit=ply_time_cap * 1.4, use_cache=True
+                )
+                if boosted:
+                    lines_before = boosted
+                    best_line = boosted[0]
+                    second_line = boosted[1] if len(boosted) >= 2 else second_line
+                    score_before = best_line["score"]
+                    win_before = score_to_mover_win_pct(score_before, mover_is_white)
+                    cp_before = score_to_mover_cp(score_before, mover_is_white)
+            except Exception:
+                pass
 
         # If the move IS the engine's #1 move, clamp tiny horizon noise so it reads cleanly
         best_move_uci = best_line["bestMoveUci"] if best_line else None
@@ -545,6 +605,32 @@ def _run_full_game_analysis_sync(
         # White-perspective eval for graph
         white_win_pct = score_to_mover_win_pct(score_after, True)
 
+        clk_str = clocks[i] if i < len(clocks) else None
+        clk_sec = parse_clock_seconds(clk_str)
+        time_spent: Optional[float] = None
+        if clk_sec is not None and prev_clk_sec[color_str] is not None:
+            raw_diff = (prev_clk_sec[color_str] - clk_sec) + tc_inc
+            time_spent = round(max(0.0, raw_diff), 1)
+        if clk_sec is not None:
+            prev_clk_sec[color_str] = clk_sec
+
+        time_trouble = clk_sec is not None and clk_sec < 30.0
+        rushed_move = (
+            time_spent is not None
+            and clk_sec is not None
+            and clk_sec >= 60.0
+            and time_spent < 2.5
+            and ply > 10
+        )
+
+        if cls_result["classification"] in ("blunder", "mistake", "miss"):
+            if time_trouble and "Time Trouble" not in coach["tags"]:
+                coach["tags"].append("Time Trouble")
+                coach["reasons"].append(f"Played under severe time pressure ({int(clk_sec)}s left on clock).")
+            elif rushed_move and "Rushed" not in coach["tags"]:
+                coach["tags"].append("Rushed")
+                coach["reasons"].append(f"Moved quickly in {time_spent}s while still having plenty of time ({int(clk_sec)}s left).")
+
         analyzed_moves.append(
             {
                 "ply": ply,
@@ -557,7 +643,11 @@ def _run_full_game_analysis_sync(
                 "promotion": chess.piece_symbol(mv.promotion) if mv.promotion else None,
                 "fenBefore": fen_before,
                 "fenAfter": fen_after,
-                "clock": clocks[i] if i < len(clocks) else None,
+                "clock": clk_str,
+                "clockSec": round(clk_sec, 1) if clk_sec is not None else None,
+                "timeSpentSec": time_spent,
+                "timeTrouble": time_trouble,
+                "rushedMove": rushed_move,
                 "phase": phase,
                 "isCapture": is_capture,
                 "isCastle": is_castle,
@@ -626,6 +716,10 @@ def _run_full_game_analysis_sync(
     }
 
     save_game(result, source=source, source_url=source_url or meta.get("site"), user_id=user_id)
+    try:
+        extract_puzzles_from_analysis(result, user_id=user_id)
+    except Exception:
+        pass
     return result
 
 
@@ -662,6 +756,189 @@ def api_auth_login(req: LoginRequest) -> Dict[str, Any]:
 def api_auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     logout_account(authorization)
     return {"ok": True}
+
+
+@app.post("/api/auth/change-password")
+def api_auth_change_password(req: ChangePasswordRequest, user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    try:
+        change_account_password(user["id"], user["email"], req.oldPassword, req.newPassword)
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/explorer")
+async def api_opening_explorer(fen: str, source: str = Query(default="masters")) -> Dict[str, Any]:
+    try:
+        chess.Board(fen)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid FEN: {e}")
+    return await fetch_opening_explorer(fen, source=source)
+
+
+@app.get("/api/puzzles")
+def api_list_puzzles(dueOnly: bool = False, limit: int = Query(default=40, ge=1, le=200), user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    stats = get_puzzle_stats(user_id=user_id)
+    if stats["total"] == 0:
+        backfill_puzzles_for_user(user_id=user_id)
+        stats = get_puzzle_stats(user_id=user_id)
+    return {
+        "puzzles": list_puzzles(user_id=user_id, due_only=dueOnly, limit=limit),
+        "stats": stats,
+    }
+
+
+@app.post("/api/puzzles/backfill")
+def api_backfill_puzzles(user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    added = backfill_puzzles_for_user(user_id=user_id)
+    return {"added": added, "stats": get_puzzle_stats(user_id=user_id)}
+
+
+@app.post("/api/puzzles/{puzzle_id}/attempt")
+def api_puzzle_attempt(puzzle_id: str, req: PuzzleAttemptRequest, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    res = record_puzzle_result(puzzle_id, req.success, user_id=user_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Puzzle not found.")
+    return {**res, "stats": get_puzzle_stats(user_id=user_id)}
+
+
+@app.post("/api/share/{game_id}")
+def api_create_share(game_id: str, user_id: str = Depends(get_effective_user_id)) -> Dict[str, Any]:
+    share_id = create_share_link(game_id, user_id=user_id)
+    if not share_id:
+        raise HTTPException(status_code=404, detail="Game not found.")
+    return {"shareId": share_id}
+
+
+@app.get("/api/share/{share_id}")
+def api_get_share(share_id: str) -> Dict[str, Any]:
+    data = get_shared_game(share_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Shared game not found.")
+    return data
+
+
+@app.post("/api/engine/play-move")
+async def api_engine_play_move(req: PlayEngineMoveRequest) -> Dict[str, Any]:
+    """Let the user play vs Stockfish from any board position / endgame."""
+    try:
+        board = chess.Board(req.fen)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid FEN: {e}")
+    if board.is_game_over():
+        return {"gameOver": True, "moveUci": None, "moveSan": None, "fenAfter": board.fen()}
+
+    level_cfg = {
+        "easy": (3, 3, 0.15),
+        "medium": (7, 2, 0.30),
+        "hard": (11, 1, 0.55),
+        "max": (14, 1, 1.00),
+    }.get(req.level.lower(), (7, 2, 0.30))
+    depth, mpv, tlim = level_cfg
+
+    def _run():
+        lines = stockfish.analyse_position(board.fen(), depth=depth, multipv=mpv, time_limit=tlim, use_cache=False)
+        if not lines or not lines[0].get("bestMoveUci"):
+            return {"gameOver": True, "moveUci": None, "moveSan": None, "fenAfter": board.fen()}
+        pick_idx = 0
+        if req.level.lower() == "easy" and len(lines) >= 2:
+            pick_idx = len(lines) - 1
+        chosen = lines[pick_idx]
+        mv = chess.Move.from_uci(chosen["bestMoveUci"])
+        san = board.san(mv)
+        board.push(mv)
+        return {
+            "gameOver": board.is_game_over(),
+            "moveUci": mv.uci(),
+            "moveSan": san,
+            "fenAfter": board.fen(),
+            "score": chosen["score"],
+        }
+
+    return await asyncio.get_running_loop().run_in_executor(None, _run)
+
+
+@app.post("/api/coach/enhance")
+async def api_enhance_coach(req: EnhanceCoachRequest) -> Dict[str, Any]:
+    """Optional LLM natural coach explanation (activates when GEMINI_API_KEY or OPENAI_API_KEY is set)."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not gemini_key and not openai_key:
+        return {"enhanced": False, "text": None, "provider": None}
+
+    prompt = (
+        f"You are a friendly grandmaster chess coach. In 2-3 clear, natural sentences explain why "
+        f"{req.playedSan} ({req.classification}, eval {req.evalBefore} -> {req.evalAfter}) happened "
+        f"and why {req.bestSan or req.playedSan} is best/better. "
+        f"Engine notes: {req.whyBest}. Additional facts: {'; '.join(req.reasons)}."
+    )
+    import httpx
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        if gemini_key:
+            try:
+                resp = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                )
+                if resp.status_code == 200:
+                    txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    return {"enhanced": True, "text": txt, "provider": "gemini"}
+            except Exception:
+                pass
+        if openai_key:
+            try:
+                resp = await client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    json={
+                        "model": "gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "max_tokens": 160,
+                    },
+                )
+                if resp.status_code == 200:
+                    txt = resp.json()["choices"][0]["message"]["content"].strip()
+                    return {"enhanced": True, "text": txt, "provider": "openai"}
+            except Exception:
+                pass
+    return {"enhanced": False, "text": None, "provider": None}
+
+
+@app.post("/api/daily-reports/trigger-cloud")
+async def api_trigger_cloud_daily(x_cron_secret: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Triggered daily at 08:00 IST by GitHub Actions cron (even when your PC is off)."""
+    expected = os.environ.get("DAILY_CRON_SECRET", "").strip()
+    if expected and x_cron_secret != expected:
+        raise HTTPException(status_code=403, detail="Invalid cron secret.")
+
+    y_str = default_yesterday_str()
+    user_ids = list_all_user_ids()
+    processed = []
+    for uid in user_ids:
+        settings = get_account_settings(user_id=uid)
+        uname = (settings.get("username") or "").strip()
+        if not uname:
+            continue
+        try:
+            await perform_chesscom_sync(username=uname, limit=40, mark_new=True, refresh_profile=True, user_id=uid)
+        except Exception:
+            pass
+
+        def _do(_uid=uid, _uname=uname, _depth=min(10, int(settings.get("defaultDepth", 10)))):
+            def _analyze_missing(pgn: str, depth: int, url: Optional[str]):
+                return _run_full_game_analysis_sync(pgn, depth, 2, "chesscom", url, lambda _: None, user_id=_uid)
+            return generate_daily_report(
+                report_date=y_str,
+                username=_uname,
+                analyze_missing_fn=_analyze_missing,
+                depth=_depth,
+                user_id=_uid,
+            )
+
+        rep = await asyncio.get_running_loop().run_in_executor(None, _do)
+        notified = send_daily_notifications(rep)
+        processed.append({"userId": uid, "games": rep["summary"]["games"], "notified": notified})
+    return {"ok": True, "date": y_str, "processed": processed}
 
 
 @app.get("/api/auth/export")

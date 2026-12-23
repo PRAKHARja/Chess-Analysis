@@ -421,4 +421,46 @@ def summarize_player(
         "counts": counts,
         "phases": phases,
         "totalMoves": len(p_moves),
+        "timeStats": compute_time_stats(p_moves),
+    }
+
+
+def parse_clock_seconds(clk: Optional[str]) -> Optional[float]:
+    if not clk:
+        return None
+    parts = str(clk).strip().split(":")
+    try:
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+        return float(parts[0])
+    except ValueError:
+        return None
+
+
+def compute_time_stats(p_moves: List[Dict[str, Any]]) -> Dict[str, Any]:
+    spent_vals = [float(m["timeSpentSec"]) for m in p_moves if m.get("timeSpentSec") is not None and m["timeSpentSec"] >= 0]
+    time_trouble_blunders = sum(
+        1 for m in p_moves
+        if m.get("timeTrouble") and m.get("classification") in ("blunder", "mistake", "miss")
+    )
+    rushed_blunders = sum(
+        1 for m in p_moves
+        if m.get("rushedMove") and m.get("classification") in ("blunder", "mistake", "miss")
+    )
+    if not spent_vals:
+        return {
+            "hasClock": False,
+            "avgTimeSec": None,
+            "maxTimeSec": None,
+            "timeTroubleBlunders": 0,
+            "rushedBlunders": 0,
+        }
+    return {
+        "hasClock": True,
+        "avgTimeSec": round(sum(spent_vals) / len(spent_vals), 1),
+        "maxTimeSec": round(max(spent_vals), 1),
+        "timeTroubleBlunders": time_trouble_blunders,
+        "rushedBlunders": rushed_blunders,
     }

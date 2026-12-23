@@ -46,6 +46,7 @@ from db import (
     export_user_data,
     get_account_settings,
     get_daily_report,
+    get_db_info,
     get_game,
     import_user_data,
     init_db,
@@ -598,7 +599,7 @@ def _run_full_game_analysis_sync(
 # ---- Endpoints ----
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
-    return {"ok": True, "engine": stockfish.get_status()}
+    return {"ok": True, "engine": stockfish.get_status(), "database": get_db_info()}
 
 
 # ---- Authentication & Cross-Device Account Endpoints ----

@@ -3,3 +3,4 @@ uvicorn[standard]>=0.27.0,<1.0.0
 python-chess>=1.999
 httpx>=0.26.0,<1.0.0
 pydantic>=2.6.0,<3.0.0
+psycopg[binary]>=3.1.18,<4.0.0

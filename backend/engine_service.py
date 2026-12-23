@@ -88,8 +88,25 @@ class StockfishService:
         self._engine_name: str = "Stockfish"
         self._cache: OrderedDict[Tuple[str, int, int], List[Dict[str, Any]]] = OrderedDict()
         self._cache_max = 600
-        self._threads = max(1, min(4, (os.cpu_count() or 2) // 2))
-        self._hash_mb = 128
+        is_render = bool(os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"))
+        env_threads = os.environ.get("STOCKFISH_THREADS")
+        env_hash = os.environ.get("STOCKFISH_HASH_MB")
+        if env_threads:
+            self._threads = max(1, min(8, int(env_threads)))
+        elif is_render:
+            # Render Free has 0.1 shared vCPU: 1 thread avoids massive context-switch thrashing!
+            self._threads = 1
+        else:
+            self._threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+
+        if env_hash:
+            self._hash_mb = max(16, min(1024, int(env_hash)))
+        elif is_render:
+            self._hash_mb = 32
+        else:
+            self._hash_mb = 128
+
+        self._is_cloud = is_render
 
     def get_status(self) -> Dict[str, Any]:
         path = find_stockfish_path()
@@ -100,6 +117,7 @@ class StockfishService:
             "name": self._engine_name,
             "threads": self._threads,
             "hashMb": self._hash_mb,
+            "cloudTuned": self._is_cloud,
         }
 
     def _ensure_engine(self) -> chess.engine.SimpleEngine:
@@ -233,7 +251,7 @@ class StockfishService:
 
             return lines
 
-    def analyse_threat(self, fen: str, depth: int = 10) -> Optional[Dict[str, Any]]:
+    def analyse_threat(self, fen: str, depth: int = 8, time_limit: float = 0.25) -> Optional[Dict[str, Any]]:
         """Null-move threat analysis: what would the opponent do if it were their turn right now?"""
         board = chess.Board(fen)
         if board.is_check() or board.is_game_over():
@@ -241,7 +259,7 @@ class StockfishService:
         board.push(chess.Move.null())
         if board.is_game_over():
             return None
-        lines = self.analyse_position(board.fen(), depth=depth, multipv=1, time_limit=0.45, use_cache=False)
+        lines = self.analyse_position(board.fen(), depth=depth, multipv=1, time_limit=time_limit, use_cache=False)
         if not lines or not lines[0].get("bestMoveUci"):
             return None
         line = lines[0]

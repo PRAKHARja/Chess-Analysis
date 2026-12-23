@@ -8,5 +8,9 @@ services:
     envVars:
       - key: STOCKFISH_PATH
         value: /usr/games/stockfish
+      - key: STOCKFISH_THREADS
+        value: "1"
+      - key: STOCKFISH_HASH_MB
+        value: "32"
       - key: PYTHON_VERSION
         value: "3.11"

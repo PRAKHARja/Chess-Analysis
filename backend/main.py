@@ -382,26 +382,59 @@ def _run_full_game_analysis_sync(
         opening["eco"] = meta["eco"]
 
     total_plies = len(moves_list)
-    mpv_eval = max(2, min(multipv, 5))
+    # Multi-PV=2 during batch review is ~40% faster than Multi-PV=3 while still computing
+    # the exact Chess.com-style gap between the #1 and #2 move (for Great `!` detection).
+    is_cloud = bool(stockfish.get_status().get("cloudTuned"))
+    mpv_eval = 2 if total_plies > 1 else 1
+
+    # Strict per-position time caps prevent Stockfish from stalling 15-25s on a single
+    # sharp position on shared cloud CPUs while still reaching full depth on local CPUs.
+    if depth <= 8:
+        ply_time_cap = 0.30 if is_cloud else 0.50
+    elif depth <= 10:
+        ply_time_cap = 0.45 if is_cloud else 0.80
+    elif depth <= 12:
+        ply_time_cap = 0.65 if is_cloud else 1.20
+    elif depth <= 14:
+        ply_time_cap = 1.10 if is_cloud else 2.00
+    else:
+        ply_time_cap = 1.80 if is_cloud else 3.20
 
     # Evaluate every position from start_fen through end (0 .. total_plies)
-    # We evaluate ply 0 first, then after each move.
     pos_evals: List[List[Dict[str, Any]]] = []
     board = chess.Board(start_fen)
 
     progress_cb({"stage": "evaluating", "current": 0, "total": total_plies, "message": "Initializing Stockfish..."})
-    first_lines = stockfish.analyse_position(board.fen(), depth=depth, multipv=mpv_eval)
+    first_is_book = opening["lastBookPly"] >= 1
+    first_lines = stockfish.analyse_position(
+        board.fen(),
+        depth=min(8, depth) if first_is_book else depth,
+        multipv=1 if first_is_book else mpv_eval,
+        time_limit=0.20 if first_is_book else ply_time_cap,
+    )
     pos_evals.append(first_lines)
 
     for i, mv in enumerate(moves_list):
+        ply_after = i + 1
         board.push(mv)
         is_last = i == total_plies - 1
-        # Use quick checkmate detection or full eval
-        lines = stockfish.analyse_position(
-            board.fen(),
-            depth=depth,
-            multipv=mpv_eval if not is_last else 1,
-        )
+        is_book_pos = ply_after < opening["lastBookPly"] and is_book_ply(san_moves, ply_after)
+        if board.is_game_over():
+            lines = stockfish.analyse_position(board.fen(), depth=1, multipv=1)
+        elif is_book_pos:
+            lines = stockfish.analyse_position(
+                board.fen(),
+                depth=min(8, depth),
+                multipv=1,
+                time_limit=0.20,
+            )
+        else:
+            lines = stockfish.analyse_position(
+                board.fen(),
+                depth=depth,
+                multipv=1 if is_last else mpv_eval,
+                time_limit=ply_time_cap,
+            )
         pos_evals.append(lines)
         progress_cb({
             "stage": "evaluating",
@@ -473,10 +506,10 @@ def _run_full_game_analysis_sync(
             opp_prev_win_loss=opp_prev_win_loss,
         )
 
-        # Quick threat lookup for blunders/mistakes to give extra context
+        # Quick threat lookup for blunders/mistakes (skipped on slow cloud CPUs to keep reviews fast)
         threat_san = None
-        if cls_result["classification"] in ("blunder", "mistake") and not board.is_check():
-            t = stockfish.analyse_threat(board.fen(), depth=max(8, depth - 5))
+        if not is_cloud and cls_result["classification"] in ("blunder", "mistake") and not board.is_check():
+            t = stockfish.analyse_threat(board.fen(), depth=max(6, depth - 5), time_limit=0.20)
             if t:
                 threat_san = t.get("moveSan")
 

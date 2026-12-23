@@ -265,6 +265,7 @@ export default function ConnectAccountModal({
                   onChange={(e) => setDefaultDepth(Number(e.target.value))}
                   className="w-full bg-[#2a2825] border border-[#45423d] rounded px-2 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-[#81b64c]"
                 >
+                  <option value={8}>Lightning (d8)</option>
                   <option value={10}>Fast (d10)</option>
                   <option value={12}>Standard (d12)</option>
                   <option value={14}>Deep (d14)</option>

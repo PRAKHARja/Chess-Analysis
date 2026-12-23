@@ -124,6 +124,7 @@ export default function ImportModal({
               onChange={(e) => onChangeDepth(Number(e.target.value))}
               className="bg-[#21201d] border border-[#45423d] rounded px-2 py-1 text-xs font-bold text-white focus:outline-none focus:border-[#81b64c]"
             >
+              <option value={8}>Lightning (d8)</option>
               <option value={10}>Fast (d10)</option>
               <option value={12}>Standard (d12)</option>
               <option value={14}>Deep (d14)</option>

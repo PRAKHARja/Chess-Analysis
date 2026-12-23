@@ -80,7 +80,7 @@ export default function App() {
   const prevLastSyncedRef = useRef(null);
 
   // Analysis settings & progress
-  const [reviewDepth, setReviewDepth] = useState(12);
+  const [reviewDepth, setReviewDepth] = useState(10);
   const [liveDepth, setLiveDepth] = useState(16);
   const [analyzing, setAnalyzing] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0, message: '', moveSan: '', eval: '' });

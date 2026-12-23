@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: chess-review-analyzer
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: STOCKFISH_PATH
+        value: /usr/games/stockfish
+      - key: PYTHON_VERSION
+        value: "3.11"

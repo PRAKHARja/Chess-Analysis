@@ -1,0 +1,26 @@
+# Dependencies & build artifacts
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Local native binaries (Docker installs Linux Stockfish automatically)
+engine/stockfish/
+engine/*.zip
+
+# Local runtime databases & generated reports
+backend/history.db
+backend/history.db-*
+reports/*.md
+
+# Environment & OS files
+.env
+.env.local
+.DS_Store
+Thumbs.db
+*.log

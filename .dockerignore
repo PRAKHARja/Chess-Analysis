@@ -1,0 +1,9 @@
+.git
+frontend/node_modules
+engine/stockfish
+engine/*.zip
+backend/history.db
+backend/history.db-*
+backend/__pycache__
+reports
+.env

@@ -1,0 +1,119 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: #302e2b;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+/* Clean dark scrollbars matching Chess.com */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #21201d;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #484540;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #5b5751;
+}
+
+.cc-btn-primary {
+  background-color: #81b64c;
+  color: #ffffff;
+  border-bottom: 3px solid #537b2c;
+  font-weight: 700;
+  transition: filter 120ms ease, transform 80ms ease;
+}
+
+.cc-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.cc-btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+  border-bottom-width: 2px;
+}
+
+.cc-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cc-btn-secondary {
+  background-color: #3d3a35;
+  color: #e8e6e3;
+  border-bottom: 3px solid #2b2926;
+  font-weight: 600;
+  transition: background-color 120ms ease, transform 80ms ease;
+}
+
+.cc-btn-secondary:hover:not(:disabled) {
+  background-color: #494640;
+}
+
+.cc-btn-secondary:active:not(:disabled) {
+  transform: translateY(1px);
+  border-bottom-width: 2px;
+}
+
+.chess-piece-img {
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.28));
+}
+
+@keyframes badge-pop {
+  0% {
+    transform: scale(0.45);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-badge-pop {
+  animation: badge-pop 190ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 180ms ease-out forwards;
+}

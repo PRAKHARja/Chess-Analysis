@@ -46,6 +46,7 @@ import DailyReportView from './components/DailyReportView';
 import AuthModal from './components/AuthModal';
 import OpeningExplorer from './components/OpeningExplorer';
 import PuzzleTrainerView from './components/PuzzleTrainerView';
+import GameOverModal from './components/GameOverModal';
 import {
   BOARD_THEMES,
   SAMPLE_GAMES,
@@ -79,6 +80,9 @@ export default function App() {
   const [playVsEngine, setPlayVsEngine] = useState(false);
   const [playLevel, setPlayLevel] = useState('medium');
   const [pvPreviewLabel, setPvPreviewLabel] = useState('');
+  const [gameOverOpen, setGameOverOpen] = useState(false);
+  const lastShownGameOverIdRef = useRef(null);
+  const prevPlyRef = useRef(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
   // Connected Chess.com account & live synced games state
@@ -298,6 +302,29 @@ export default function App() {
   const baseFen = currentMove ? currentMove.fenAfter : analysis?.startFen || START_FEN;
   const displayedFen = exploreFen || baseFen;
 
+  // Show the Game Over pop-up once when reaching the final move of a game
+  useEffect(() => {
+    if (!analysis?.id) {
+      lastShownGameOverIdRef.current = null;
+      setGameOverOpen(false);
+      prevPlyRef.current = currentPly;
+      return;
+    }
+    const arrivedAtEnd =
+      isAtGameEnd &&
+      prevPlyRef.current < moves.length &&
+      !retryState?.active &&
+      !showDashboard &&
+      !showDaily &&
+      !showPuzzles;
+
+    if (arrivedAtEnd && termination && lastShownGameOverIdRef.current !== analysis.id) {
+      lastShownGameOverIdRef.current = analysis.id;
+      setGameOverOpen(true);
+    }
+    prevPlyRef.current = currentPly;
+  }, [analysis?.id, currentPly, isAtGameEnd, moves.length, retryState?.active, showDashboard, showDaily, showPuzzles, termination]);
+
   const mistakePlies = useMemo(
     () =>
       moves
@@ -470,7 +497,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (importOpen || connectOpen || authOpen) return;
+      if (importOpen || connectOpen || authOpen || gameOverOpen) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         goToPly(currentPly + 1);
@@ -492,7 +519,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentPly, moves.length, goToPly, importOpen, connectOpen, authOpen]);
+  }, [currentPly, moves.length, goToPly, importOpen, connectOpen, authOpen, gameOverOpen]);
 
   // Start SSE full game analysis
   const startAnalysis = async ({ pgn, source = 'pgn', sourceUrl = null, forceReanalyze = false, depthOverride = null }) => {
@@ -1679,6 +1706,18 @@ export default function App() {
               ? `Signed in as ${user.displayName} — your data is synced!`
               : 'Signed out (local guest mode active).',
           });
+        }}
+      />
+
+      <GameOverModal
+        open={gameOverOpen}
+        termination={termination}
+        analysis={analysis}
+        mistakeCount={mistakePlies.length}
+        onClose={() => setGameOverOpen(false)}
+        onOpenSummary={() => setActiveTab('review')}
+        onRetryMistakes={() => {
+          if (mistakePlies.length) startRetryAt(mistakePlies[0], mistakePlies);
         }}
       />
 

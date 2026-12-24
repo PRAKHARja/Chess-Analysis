@@ -291,11 +291,11 @@ export default function App() {
 
   // Derived active FEN, move object, evaluation
   const moves = analysis?.moves || [];
+  const isOffLine = Boolean(exploreFen);
   const termination = useMemo(() => getGameTermination(analysis), [analysis]);
   const isAtGameEnd = moves.length > 0 && currentPly === moves.length && !isOffLine;
   const currentMove = currentPly > 0 && currentPly <= moves.length ? moves[currentPly - 1] : null;
   const baseFen = currentMove ? currentMove.fenAfter : analysis?.startFen || START_FEN;
-  const isOffLine = Boolean(exploreFen);
   const displayedFen = exploreFen || baseFen;
 
   const mistakePlies = useMemo(

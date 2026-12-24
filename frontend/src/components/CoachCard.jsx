@@ -30,38 +30,7 @@ export default function CoachCard({
   // Retry mode overlay card
   if (retryState?.active) {
     const { status, moveSan, bestMoveSan, message, hintActive, index, total } = retryState;
-    const handleEnhanceCoach = async () => {
-    if (!activeMove) return;
-    setAiLoading(true);
-    try {
-      const r = await apiFetch('/api/coach/enhance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fen: activeMove.fenBefore || '',
-          playedSan: playedSan || '',
-          bestSan: bestSan || null,
-          classification: cls || 'good',
-          evalBefore: activeMove.evalBefore?.display || '0.00',
-          evalAfter: activeMove.evalAfter?.display || '0.00',
-          whyBest: coach.whyBest || '',
-          reasons: coach.reasons || [],
-        }),
-      });
-      const d = await r.json();
-      if (d?.enhanced && d.text) {
-        setAiText(`${d.text}`);
-      } else {
-        setAiText('Set GEMINI_API_KEY or OPENAI_API_KEY on the server to enable conversational AI coaching.');
-      }
-    } catch {
-      setAiText('Could not reach AI coach enhancer.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
-  return (
+    return (
       <div className="rounded-lg bg-[#21201d] border border-[#81b64c]/50 p-3.5 animate-fade-in-up">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2">

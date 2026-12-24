@@ -1,7 +1,19 @@
 import React from 'react';
-import { RotateCcw, Award, TrendingUp, BookOpen, Share2, Download, Clock } from 'lucide-react';
+import {
+  RotateCcw,
+  Award,
+  TrendingUp,
+  BookOpen,
+  Share2,
+  Download,
+  Clock,
+  Trophy,
+  Flag,
+  WifiOff,
+  Handshake,
+} from 'lucide-react';
 import ClassificationBadge from './ClassificationBadge';
-import { formatSecondsShort } from '../utils';
+import { formatSecondsShort, getGameTermination } from '../utils';
 
 const REVIEW_ROWS = [
   { key: 'brilliant', label: 'Brilliant' },
@@ -39,6 +51,27 @@ export default function GameReviewPanel({
   const { meta, summary, opening } = analysis;
   const w = summary.white;
   const b = summary.black;
+  const termination = getGameTermination(analysis);
+
+  const renderTermIcon = (reason) => {
+    switch (reason) {
+      case 'resignation':
+        return <Flag size={15} className="text-[#f5aa53] shrink-0" />;
+      case 'abandonment':
+        return <WifiOff size={15} className="text-[#ee6b5b] shrink-0" />;
+      case 'timeout':
+        return <Clock size={15} className="text-[#f7c631] shrink-0" />;
+      case 'agreement':
+      case 'repetition':
+      case 'insufficient':
+      case 'stalemate':
+      case 'fifty_move':
+      case 'draw':
+        return <Handshake size={15} className="text-[#b5b2ac] shrink-0" />;
+      default:
+        return <Trophy size={15} className="text-[#81b64c] shrink-0" />;
+    }
+  };
 
   const renderPhaseBar = (label, key) => {
     const wp = w.phases?.[key]?.accuracy;
@@ -75,6 +108,36 @@ export default function GameReviewPanel({
 
   return (
     <div className="space-y-3 animate-fade-in-up">
+      {/* Game Result & Termination Banner (Resignation / Abandonment / Timeout / Checkmate / Draw) */}
+      {termination && (
+        <div
+          className={`flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg border ${
+            termination.winner === 'white'
+              ? 'bg-[#2c2b27] border-[#e8e5dc]/35'
+              : termination.winner === 'black'
+              ? 'bg-[#1f1e1b] border-[#81b64c]/45'
+              : 'bg-[#252421] border-[#4a4742]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-[#36332e] border border-[#4a4742] flex items-center justify-center shrink-0">
+              {renderTermIcon(termination.reason)}
+            </div>
+            <div className="min-w-0">
+              <div className="font-display font-extrabold text-xs text-white truncate">
+                {termination.summary}
+              </div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9b9892]">
+                {termination.label}
+              </div>
+            </div>
+          </div>
+          <span className="font-mono font-extrabold text-xs px-2 py-1 rounded bg-[#181715] border border-[#3d3a35] text-white shrink-0">
+            {termination.result === '1/2-1/2' ? '½-½' : termination.result}
+          </span>
+        </div>
+      )}
+
       {/* Opening Badge */}
       {opening?.name && (
         <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#21201d] border border-[#3d3a35]">

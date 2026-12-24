@@ -80,6 +80,7 @@ from importers import (
     fetch_lichess_games,
     fetch_opening_explorer,
     parse_pgn_meta,
+    parse_termination,
 )
 from notifier import send_daily_notifications
 from openings import detect_opening, is_book_ply
@@ -690,6 +691,18 @@ def _run_full_game_analysis_sync(
     meta["multipv"] = multipv
     meta["engine"] = stockfish.get_status()["name"]
 
+    final_board = chess.Board(analyzed_moves[-1]["fenAfter"]) if analyzed_moves else chess.Board(start_fen)
+    termination = parse_termination(
+        raw_termination=meta.get("termination", ""),
+        result=meta.get("result", "*"),
+        white_name=meta.get("white", "White"),
+        black_name=meta.get("black", "Black"),
+        final_board=final_board,
+    )
+    meta["terminationObj"] = termination
+    if not meta.get("termination"):
+        meta["termination"] = termination["summary"]
+
     # Game-level phase transition plies for graph dividers
     phase_starts: Dict[str, Optional[int]] = {"opening": 1, "middlegame": None, "endgame": None}
     for m in analyzed_moves:
@@ -702,6 +715,7 @@ def _run_full_game_analysis_sync(
     result = {
         "id": make_game_id(pgn_text, depth, user_id=user_id),
         "meta": meta,
+        "termination": termination,
         "opening": opening,
         "startFen": start_fen,
         "startEval": pos_evals[0][0]["score"] if pos_evals[0] else {"type": "cp", "mate": None, "cp": 0, "display": "0.00"},

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from 'react';
+import { Flag, WifiOff, Clock, Trophy, Handshake } from 'lucide-react';
 import ClassificationBadge from './ClassificationBadge';
 
-export default function MoveList({ moves = [], currentPly = 0, onSelectPly }) {
+export default function MoveList({ moves = [], currentPly = 0, termination = null, onSelectPly }) {
   const activeRef = useRef(null);
 
   useEffect(() => {
@@ -74,6 +75,27 @@ export default function MoveList({ moves = [], currentPly = 0, onSelectPly }) {
           {renderMoveCell(row.black)}
         </div>
       ))}
+      {termination && (
+        <div className="px-3 py-2.5 bg-[#1b1a17] flex items-center justify-center gap-2 text-center">
+          {termination.reason === 'resignation' ? (
+            <Flag size={13} className="text-[#f5aa53] shrink-0" />
+          ) : termination.reason === 'abandonment' ? (
+            <WifiOff size={13} className="text-[#ee6b5b] shrink-0" />
+          ) : termination.reason === 'timeout' ? (
+            <Clock size={13} className="text-[#f7c631] shrink-0" />
+          ) : termination.winner ? (
+            <Trophy size={13} className="text-[#81b64c] shrink-0" />
+          ) : (
+            <Handshake size={13} className="text-[#b5b2ac] shrink-0" />
+          )}
+          <span className="font-mono font-extrabold text-xs text-white">
+            {termination.result === '1/2-1/2' ? '½-½' : termination.result}
+          </span>
+          <span className="text-[11px] font-semibold text-[#b9b5ac] truncate">
+            {termination.summary}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

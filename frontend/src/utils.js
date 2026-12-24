@@ -232,3 +232,70 @@ export function formatSecondsShort(sec) {
   const s = Math.round(sec % 60);
   return `${m}m ${s}s`;
 }
+
+export function getGameTermination(analysis) {
+  if (!analysis) return null;
+  if (analysis.termination?.summary) return analysis.termination;
+  const meta = analysis.meta || {};
+  const raw = String(meta.termination || '').trim();
+  const low = raw.toLowerCase();
+  const result = meta.result || '*';
+  const lastMove = analysis.moves?.[analysis.moves.length - 1];
+  const winner = result === '1-0' ? 'white' : result === '0-1' ? 'black' : null;
+  const winnerName = winner === 'white' ? meta.white || 'White' : winner === 'black' ? meta.black || 'Black' : null;
+
+  let reason = 'unknown';
+  let label = 'Game Over';
+  if (lastMove?.isCheckmate || low.includes('checkmate')) {
+    reason = 'checkmate';
+    label = 'Checkmate';
+  } else if (low.includes('resign')) {
+    reason = 'resignation';
+    label = 'Resignation';
+  } else if (low.includes('abandon')) {
+    reason = 'abandonment';
+    label = 'Abandonment';
+  } else if (low.includes('time') && low.includes('insufficient')) {
+    reason = 'insufficient';
+    label = 'Timeout vs Insufficient Material';
+  } else if (low.includes('on time') || low.includes('timeout') || low.includes('time forfeit')) {
+    reason = 'timeout';
+    label = 'Timeout';
+  } else if (low.includes('stalemate')) {
+    reason = 'stalemate';
+    label = 'Stalemate';
+  } else if (low.includes('repetition')) {
+    reason = 'repetition';
+    label = 'Threefold Repetition';
+  } else if (low.includes('insufficient')) {
+    reason = 'insufficient';
+    label = 'Insufficient Material';
+  } else if (low.includes('50') || low.includes('fifty')) {
+    reason = 'fifty_move';
+    label = '50-Move Rule';
+  } else if (low.includes('agree')) {
+    reason = 'agreement';
+    label = 'Agreement';
+  } else if (result === '1/2-1/2') {
+    reason = 'draw';
+    label = 'Draw';
+  }
+
+  let summary = raw;
+  if (!summary) {
+    if (winnerName && reason !== 'unknown') {
+      summary = reason === 'abandonment'
+        ? `${winnerName} won — game abandoned`
+        : reason === 'timeout'
+        ? `${winnerName} won on time`
+        : `${winnerName} won by ${label.toLowerCase()}`;
+    } else if (winnerName) {
+      summary = `${winnerName} won`;
+    } else if (result === '1/2-1/2') {
+      summary = reason === 'draw' ? 'Game drawn' : `Draw by ${label.toLowerCase()}`;
+    } else {
+      return null;
+    }
+  }
+  return { reason, label, winner, winnerName, result, summary, raw };
+}

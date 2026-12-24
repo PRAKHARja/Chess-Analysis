@@ -43,6 +43,117 @@ def extract_clocks_from_pgn(game: chess.pgn.Game) -> List[Optional[str]]:
     return clocks
 
 
+def parse_termination(
+    raw_termination: str = "",
+    result: str = "*",
+    white_name: str = "White",
+    black_name: str = "Black",
+    final_board: Optional[chess.Board] = None,
+) -> Dict[str, Any]:
+    """Normalize game ending reason from PGN Termination header, Chess.com API, or final board."""
+    raw = (raw_termination or "").strip()
+    low = raw.lower()
+    winner: Optional[str] = "white" if result == "1-0" else "black" if result == "0-1" else None
+    winner_name = white_name if winner == "white" else black_name if winner == "black" else None
+
+    reason = "unknown"
+    label = "Game Over"
+
+    if final_board is not None and final_board.is_checkmate():
+        reason = "checkmate"
+        label = "Checkmate"
+        if winner is None:
+            winner = "black" if final_board.turn == chess.WHITE else "white"
+            winner_name = white_name if winner == "white" else black_name
+    elif "checkmate" in low or "checkmated" in low:
+        reason = "checkmate"
+        label = "Checkmate"
+    elif "resign" in low:
+        reason = "resignation"
+        label = "Resignation"
+    elif "abandon" in low:
+        reason = "abandonment"
+        label = "Abandonment"
+    elif "timevsinsufficient" in low or ("time" in low and "insufficient" in low):
+        reason = "insufficient"
+        label = "Timeout vs Insufficient Material"
+    elif "on time" in low or "timeout" in low or "time forfeit" in low or "flagged" in low:
+        reason = "timeout"
+        label = "Timeout"
+    elif "stalemate" in low or (final_board is not None and final_board.is_stalemate()):
+        reason = "stalemate"
+        label = "Stalemate"
+    elif "repetition" in low or (final_board is not None and final_board.is_repetition(3)):
+        reason = "repetition"
+        label = "Threefold Repetition"
+    elif "insufficient" in low or (final_board is not None and final_board.is_insufficient_material()):
+        reason = "insufficient"
+        label = "Insufficient Material"
+    elif "50" in low or "fifty" in low or (final_board is not None and final_board.can_claim_fifty_moves()):
+        reason = "fifty_move"
+        label = "50-Move Rule"
+    elif "agree" in low:
+        reason = "agreement"
+        label = "Agreement"
+    elif result == "1/2-1/2":
+        reason = "draw"
+        label = "Draw"
+
+    if winner_name:
+        if reason == "resignation":
+            summary = f"{winner_name} won by resignation"
+        elif reason == "abandonment":
+            summary = f"{winner_name} won — game abandoned"
+        elif reason == "timeout":
+            summary = f"{winner_name} won on time"
+        elif reason == "checkmate":
+            summary = f"{winner_name} won by checkmate"
+        else:
+            summary = raw or f"{winner_name} won"
+    elif result == "1/2-1/2":
+        if reason in ("stalemate", "repetition", "insufficient", "fifty_move", "agreement"):
+            summary = f"Draw by {label.lower()}"
+        else:
+            summary = raw or "Game drawn"
+    else:
+        summary = raw or "Game in progress"
+
+    return {
+        "reason": reason,
+        "label": label,
+        "winner": winner,
+        "winnerName": winner_name,
+        "result": result,
+        "summary": summary,
+        "raw": raw,
+    }
+
+
+def _chesscom_result_label(w_res: str, b_res: str) -> str:
+    combined = {str(w_res).lower(), str(b_res).lower()}
+    if "resigned" in combined:
+        return "Won by resignation"
+    if "abandoned" in combined:
+        return "Won - game abandoned"
+    if "timeout" in combined:
+        return "Won on time"
+    if "checkmated" in combined:
+        return "Won by checkmate"
+    if "stalemate" in combined:
+        return "Game drawn by stalemate"
+    if "timevsinsufficient" in combined:
+        return "Game drawn by timeout vs insufficient material"
+    if "insufficient" in combined:
+        return "Game drawn by insufficient material"
+    if "repetition" in combined:
+        return "Game drawn by repetition"
+    if "agreed" in combined:
+        return "Game drawn by agreement"
+    if "50move" in combined:
+        return "Game drawn by 50-move rule"
+    return ""
+
+
 def parse_pgn_meta(pgn_text: str) -> Dict[str, Any]:
     game = chess.pgn.read_game(io.StringIO(pgn_text.strip()))
     if game is None:
@@ -128,6 +239,7 @@ async def fetch_chesscom_games(username: str, limit: int = 25) -> List[Dict[str,
                         "timeClass": g.get("time_class", ""),
                         "timeControl": g.get("time_control", ""),
                         "opening": _extract_opening_from_url(eco_url),
+                        "termination": _chesscom_result_label(w_res, b_res),
                         "userColor": "white" if white.get("username", "").lower() == user else "black",
                         "pgn": pgn,
                     }

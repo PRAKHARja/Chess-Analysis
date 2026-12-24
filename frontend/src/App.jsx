@@ -53,6 +53,7 @@ import {
   buildAnnotatedPgn,
   formatClock,
   getCapturedAndMaterial,
+  getGameTermination,
   uciToFromTo,
 } from './utils';
 import { playMoveSound, playRetryFeedback, setSoundEnabled } from './sound';
@@ -290,6 +291,8 @@ export default function App() {
 
   // Derived active FEN, move object, evaluation
   const moves = analysis?.moves || [];
+  const termination = useMemo(() => getGameTermination(analysis), [analysis]);
+  const isAtGameEnd = moves.length > 0 && currentPly === moves.length && !isOffLine;
   const currentMove = currentPly > 0 && currentPly <= moves.length ? moves[currentPly - 1] : null;
   const baseFen = currentMove ? currentMove.fenAfter : analysis?.startFen || START_FEN;
   const isOffLine = Boolean(exploreFen);
@@ -1449,6 +1452,8 @@ export default function App() {
               <CoachCard
                 moveData={currentMove}
                 opening={analysis?.opening}
+                termination={termination}
+                isLastMove={isAtGameEnd}
                 isAnalyzing={analyzing}
                 customCoach={customCoach}
                 retryState={retryState}
@@ -1500,6 +1505,7 @@ export default function App() {
                 <MoveList
                   moves={moves}
                   currentPly={currentPly}
+                  termination={termination}
                   onSelectPly={(p) => goToPly(p)}
                 />
               </div>

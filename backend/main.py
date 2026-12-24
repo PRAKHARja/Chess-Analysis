@@ -590,6 +590,7 @@ def _run_full_game_analysis_sync(
             ply=ply,
             opening_name=opening["name"],
             threat_san=threat_san,
+            sacrifice_type=cls_result.get("sacrificeType"),
         )
 
         phase = detect_phase(board, ply)
@@ -1048,7 +1049,7 @@ async def explain_custom_move(req: ExplainCustomMoveRequest) -> Dict[str, Any]:
             cls_res["classification"], best["score"], after_best["score"],
             best["pvUci"], after_best["pvUci"], cls_res["winLoss"],
             cls_res["isSacrifice"], cls_res["sacrificedPiece"],
-            board.ply() + 1, "", None
+            board.ply() + 1, "", None, cls_res.get("sacrificeType")
         )
         return {
             "san": san,

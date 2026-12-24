@@ -313,6 +313,10 @@ export default function ChessBoard({
                   />
                 )}
 
+                {showBadge && classificationBadge.type === 'brilliant' && (
+                  <div className="absolute inset-0 pointer-events-none z-10 brilliant-square-glow" />
+                )}
+
                 {/* Classification badge on destination square */}
                 {showBadge && (
                   <div className="absolute -top-[4%] -right-[4%] z-30 pointer-events-none animate-badge-pop">

@@ -943,312 +943,225 @@ export default function App() {
     ? retryState.bestMoveUci.slice(0, 2)
     : null;
 
+  const activeNav = showPuzzles
+    ? 'puzzles'
+    : showDashboard
+    ? 'stats'
+    : showDaily
+    ? 'daily'
+    : activeTab === 'mygames'
+    ? 'games'
+    : 'review';
+
+  const selectNav = (id) => {
+    setShowPuzzles(id === 'puzzles');
+    setShowDashboard(id === 'stats');
+    setShowDaily(id === 'daily');
+    if (id === 'games') setActiveTab('mygames');
+    if (id === 'review' && activeTab === 'mygames') setActiveTab(analysis ? 'review' : 'moves');
+  };
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#302e2b] text-[#e8e6e3]">
-      {/* Top Navbar: clean single row on desktop, two non-overlapping rows on mobile */}
-      <header className="bg-[#21201d] border-b border-[#3a3733] shrink-0">
-        <div className="h-12 px-3 sm:px-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="w-7 h-7 rounded-md bg-[#81b64c] flex items-center justify-center shadow-sm">
-                <img src="/pieces/wN.svg" alt="" className="w-5 h-5" />
-              </div>
-              <span className="font-display font-extrabold text-sm tracking-tight text-white whitespace-nowrap">
-                Chess<span className="text-[#81b64c]">Review</span>
-              </span>
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[#302e2b] text-[#e8e6e3]">
+      {/* ===== DESKTOP CHESS.COM-STYLE LEFT ICON RAIL ===== */}
+      <aside className="hidden lg:flex w-[74px] shrink-0 flex-col items-center justify-between py-2.5 bg-[#262421] border-r border-[#1e1d1a] sticky top-0 h-screen z-30 select-none">
+        <div className="flex flex-col items-center gap-1 w-full px-1">
+          <button
+            onClick={() => selectNav('review')}
+            className="mb-2 flex flex-col items-center gap-1 group"
+            title="ChessReview"
+          >
+            <div className="w-10 h-10 rounded-lg bg-[#81b64c] flex items-center justify-center shadow-md group-hover:brightness-110 transition">
+              <img src="/pieces/wN.svg" alt="" className="w-7 h-7" />
             </div>
-            {analysis?.opening?.name && (
-              <span className="hidden lg:inline-block text-xs text-[#9b9892] truncate border-l border-[#3d3a35] pl-3">
-                {analysis.opening.eco ? `${analysis.opening.eco} · ` : ''}
-                {analysis.opening.name}
-              </span>
-            )}
-          </div>
+          </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Desktop-only middle actions */}
-            <div className="hidden md:flex items-center gap-1.5">
+          {[
+            { id: 'review', label: 'Review', icon: Award, color: '#81b64c' },
+            { id: 'games', label: 'Games', icon: Gamepad2, color: '#e8e6e3', badge: account?.newCount || 0 },
+            { id: 'puzzles', label: 'Puzzles', icon: Puzzle, color: '#9dd463', badge: duePuzzlesCount },
+            { id: 'stats', label: 'Stats', icon: BarChart3, color: '#5c8bb0' },
+            { id: 'daily', label: 'Daily', icon: Sun, color: '#f7c631' },
+          ].map((item) => {
+            const isActive = activeNav === item.id;
+            return (
               <button
-                onClick={() => {
-                  setShowPuzzles((v) => !v);
-                  setShowDaily(false);
-                  setShowDashboard(false);
-                }}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
-                  showPuzzles
-                    ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
-                    : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
+                key={item.id}
+                onClick={() => selectNav(item.id)}
+                className={`relative w-full py-2 rounded-lg flex flex-col items-center gap-0.5 transition-colors ${
+                  isActive
+                    ? 'bg-[#36332e] text-white'
+                    : 'text-[#a7a49e] hover:bg-[#302e2b] hover:text-white'
                 }`}
-                title="Spaced-repetition puzzles built from your own mistakes"
               >
-                <Puzzle size={14} className="text-[#9dd463]" />
-                <span>Puzzles</span>
-                {duePuzzlesCount > 0 && (
-                  <span className="px-1.5 rounded-full bg-[#81b64c] text-white text-[9px] font-extrabold">
-                    {duePuzzlesCount}
+                {isActive && (
+                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-[#81b64c]" />
+                )}
+                <item.icon size={19} style={{ color: isActive ? item.color : undefined }} />
+                <span className="text-[10px] font-bold leading-tight">{item.label}</span>
+                {item.badge > 0 && (
+                  <span className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#81b64c] text-white text-[9px] font-extrabold flex items-center justify-center">
+                    {item.badge > 99 ? '99+' : item.badge}
                   </span>
                 )}
               </button>
-              <button
-                onClick={() => {
-                  setShowDaily((v) => !v);
-                  setShowDashboard(false);
-                  setShowPuzzles(false);
-                }}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
-                  showDaily
-                    ? 'bg-[#f7c631]/20 border-[#f7c631] text-[#fae07a]'
-                    : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
-                }`}
-                title="Daily 8:00 AM report of yesterday's mistakes & improvements"
-              >
-                <Sun size={14} className="text-[#f7c631]" />
-                <span>Daily</span>
-              </button>
-              <button
-                onClick={() => {
-                  setShowDashboard((v) => !v);
-                  setShowDaily(false);
-                  setShowPuzzles(false);
-                }}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
-                  showDashboard
-                    ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
-                    : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
-                }`}
-                title="View combined stats, progress trends, and coaching suggestions"
-              >
-                <BarChart3 size={14} className="text-[#81b64c]" />
-                <span>Dashboard</span>
-              </button>
-              <div className="relative">
-                <button
-                  onClick={() => setShowThemeMenu((v) => !v)}
-                  className="p-2 rounded-md text-[#b9b5ac] hover:text-white hover:bg-[#33302c]"
-                  title="Board theme"
-                >
-                  <Palette size={16} />
-                </button>
-                {showThemeMenu && (
-                  <div className="absolute right-0 mt-1 w-40 rounded-lg bg-[#262421] border border-[#45423d] shadow-xl py-1 z-50">
-                    {Object.entries(BOARD_THEMES).map(([k, th]) => (
-                      <button
-                        key={k}
-                        onClick={() => {
-                          setThemeKey(k);
-                          setShowThemeMenu(false);
-                        }}
-                        className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 hover:bg-[#36332e] ${
-                          themeKey === k ? 'text-[#81b64c] font-bold' : 'text-[#e8e6e3]'
-                        }`}
-                      >
-                        <span className="w-3.5 h-3.5 rounded-sm border border-black/30 overflow-hidden grid grid-cols-2">
-                          <span style={{ backgroundColor: th.light }} />
-                          <span style={{ backgroundColor: th.dark }} />
-                          <span style={{ backgroundColor: th.dark }} />
-                          <span style={{ backgroundColor: th.light }} />
-                        </span>
-                        {th.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <button
-                onClick={() => setSoundOn((v) => !v)}
-                className="p-2 rounded-md text-[#b9b5ac] hover:text-white hover:bg-[#33302c]"
-                title={soundOn ? 'Mute sound' : 'Enable sound'}
-              >
-                {soundOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
-              </button>
-
-              {account?.connected ? (
-                <div className="flex items-center gap-1 bg-[#2b2926] border border-[#3f3c37] rounded-md pl-1.5 pr-1 py-0.5 shrink-0">
-                  <button
-                    onClick={() => {
-                      setActiveTab('mygames');
-                      setConnectOpen(true);
-                    }}
-                    className="flex items-center gap-1.5 pr-1 text-xs font-semibold text-white hover:text-[#9dd463] transition-colors whitespace-nowrap"
-                    title="Chess.com account & sync settings"
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        account.settings?.autoSync ? 'bg-[#81b64c] animate-pulse' : 'bg-[#6e6b65]'
-                      }`}
-                    />
-                    {account.profile?.avatar && (
-                      <img
-                        src={account.profile.avatar}
-                        alt=""
-                        className="w-5 h-5 rounded-sm object-cover"
-                      />
-                    )}
-                    <span className="max-w-[110px] truncate">{account.username}</span>
-                    {account.newCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-[#81b64c] text-white text-[9px] font-extrabold">
-                        {account.newCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    onClick={handleManualSync}
-                    disabled={syncingNow || account.syncing}
-                    className="p-1 rounded hover:bg-[#3d3a35] text-[#c7c4be] hover:text-white"
-                    title="Sync Chess.com games now"
-                  >
-                    <RefreshCw
-                      size={13}
-                      className={syncingNow || account.syncing ? 'animate-spin text-[#81b64c]' : ''}
-                    />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setConnectOpen(true)}
-                  className="cc-btn-secondary px-2.5 py-1.5 rounded-md text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  title="Auto-sync every game you play on Chess.com"
-                >
-                  <Link2 size={13} className="text-[#81b64c]" />
-                  <span>Connect Chess.com</span>
-                </button>
-              )}
-            </div>
-
-            {/* Always visible right actions (Import + Sign In) */}
-            <button
-              onClick={() => setImportOpen(true)}
-              className="cc-btn-primary px-2.5 sm:px-3 py-1.5 rounded-md text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <Plus size={14} />
-              <span>Import</span>
-            </button>
-
-            <button
-              onClick={() => setAuthOpen(true)}
-              className={`px-2 sm:px-2.5 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 border transition-colors whitespace-nowrap shrink-0 ${
-                authUser
-                  ? 'bg-[#2b2926] border-[#81b64c]/60 text-white hover:bg-[#383530]'
-                  : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3] hover:bg-[#383530]'
-              }`}
-              title={authUser ? `Signed in as ${authUser.email}` : 'Sign in to save & sync your data anywhere'}
-            >
-              {authUser ? (
-                <>
-                  <span className="w-5 h-5 rounded-full bg-[#81b64c] text-white text-[10px] font-extrabold flex items-center justify-center shrink-0">
-                    {(authUser.displayName || authUser.email || '?')[0].toUpperCase()}
-                  </span>
-                  <span className="hidden sm:inline max-w-[90px] truncate">{authUser.displayName}</span>
-                </>
-              ) : (
-                <>
-                  <User size={14} className="text-[#81b64c] shrink-0" />
-                  <span>Sign In</span>
-                </>
-              )}
-            </button>
-          </div>
+            );
+          })}
         </div>
 
-        {/* Mobile-only clean secondary action strip (never overlaps brand name!) */}
-        <div className="md:hidden px-2.5 pb-2 pt-0.5 flex items-center gap-1.5 overflow-x-auto border-t border-[#2d2b27]">
+        {/* Rail Bottom Utility Stack */}
+        <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <button
-            onClick={() => {
-              setShowPuzzles((v) => !v);
-              setShowDaily(false);
-              setShowDashboard(false);
-            }}
-            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap shrink-0 ${
-              showPuzzles
-                ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
-                : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3]'
-            }`}
+            onClick={() => setImportOpen(true)}
+            className="w-full py-2 rounded-lg bg-[#81b64c] hover:brightness-110 text-white flex flex-col items-center gap-0.5 shadow-sm transition"
+            title="Import Game (PGN / Chess.com / Lichess)"
           >
-            <Puzzle size={12} className="text-[#9dd463]" />
-            Puzzles
-            {duePuzzlesCount > 0 && (
-              <span className="px-1 rounded-full bg-[#81b64c] text-white text-[9px] font-extrabold">
-                {duePuzzlesCount}
-              </span>
+            <Plus size={18} strokeWidth={2.6} />
+            <span className="text-[9px] font-extrabold">Import</span>
+          </button>
+
+          <button
+            onClick={() => setConnectOpen(true)}
+            className="relative w-full py-1.5 rounded-lg text-[#a7a49e] hover:bg-[#302e2b] hover:text-white flex flex-col items-center gap-0.5 transition-colors"
+            title={account?.connected ? `Chess.com: ${account.username}` : 'Connect Chess.com'}
+          >
+            {account?.connected && (
+              <span
+                className={`absolute top-1 right-2.5 w-2 h-2 rounded-full ${
+                  account.settings?.autoSync ? 'bg-[#81b64c] animate-pulse' : 'bg-[#6e6b65]'
+                }`}
+              />
             )}
+            <Link2 size={17} className={account?.connected ? 'text-[#81b64c]' : ''} />
+            <span className="text-[9px] font-semibold">Sync</span>
           </button>
+
+          <div className="flex items-center gap-1">
+            <div className="relative">
+              <button
+                onClick={() => setShowThemeMenu((v) => !v)}
+                className="p-1.5 rounded-lg text-[#a7a49e] hover:bg-[#302e2b] hover:text-white"
+                title="Board theme"
+              >
+                <Palette size={15} />
+              </button>
+              {showThemeMenu && (
+                <div className="absolute left-full bottom-0 ml-2 w-40 rounded-lg bg-[#262421] border border-[#45423d] shadow-2xl py-1 z-50">
+                  {Object.entries(BOARD_THEMES).map(([k, th]) => (
+                    <button
+                      key={k}
+                      onClick={() => {
+                        setThemeKey(k);
+                        setShowThemeMenu(false);
+                      }}
+                      className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 hover:bg-[#36332e] ${
+                        themeKey === k ? 'text-[#81b64c] font-bold' : 'text-[#e8e6e3]'
+                      }`}
+                    >
+                      <span className="w-3.5 h-3.5 rounded-sm border border-black/30 overflow-hidden grid grid-cols-2">
+                        <span style={{ backgroundColor: th.light }} />
+                        <span style={{ backgroundColor: th.dark }} />
+                        <span style={{ backgroundColor: th.dark }} />
+                        <span style={{ backgroundColor: th.light }} />
+                      </span>
+                      {th.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => setSoundOn((v) => !v)}
+              className="p-1.5 rounded-lg text-[#a7a49e] hover:bg-[#302e2b] hover:text-white"
+              title={soundOn ? 'Mute sound' : 'Enable sound'}
+            >
+              {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+          </div>
+
           <button
-            onClick={() => {
-              setShowDaily((v) => !v);
-              setShowDashboard(false);
-              setShowPuzzles(false);
-            }}
-            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap shrink-0 ${
-              showDaily
-                ? 'bg-[#f7c631]/20 border-[#f7c631] text-[#fae07a]'
-                : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3]'
-            }`}
+            onClick={() => setAuthOpen(true)}
+            className="w-full py-1.5 rounded-lg text-[#c7c4be] hover:bg-[#302e2b] hover:text-white flex flex-col items-center gap-0.5 transition-colors"
+            title={authUser ? `Signed in as ${authUser.email}` : 'Sign in / Create Account'}
           >
-            <Sun size={12} className="text-[#f7c631]" />
-            Daily
+            {authUser ? (
+              <span className="w-7 h-7 rounded-full bg-[#81b64c] text-white text-xs font-extrabold flex items-center justify-center">
+                {(authUser.displayName || authUser.email || '?')[0].toUpperCase()}
+              </span>
+            ) : (
+              <User size={18} className="text-[#81b64c]" />
+            )}
+            <span className="text-[9px] font-bold truncate max-w-[60px]">
+              {authUser ? authUser.displayName : 'Sign In'}
+            </span>
           </button>
-          <button
-            onClick={() => {
-              setShowDashboard((v) => !v);
-              setShowDaily(false);
-            }}
-            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap shrink-0 ${
-              showDashboard
-                ? 'bg-[#81b64c]/25 border-[#81b64c] text-[#b5e484]'
-                : 'bg-[#2b2926] border-[#3f3c37] text-[#e8e6e3]'
-            }`}
-          >
-            <BarChart3 size={12} className="text-[#81b64c]" />
-            Dashboard
-          </button>
-          {account?.connected ? (
+        </div>
+      </aside>
+
+      {/* ===== MAIN COLUMN (Mobile Header + Workspace) ===== */}
+      <div className="flex-1 min-w-0 flex flex-col pb-safe-nav lg:pb-0">
+        {/* Compact Mobile-Only Top Header (zero overlap, native Chess.com feel!) */}
+        <header className="lg:hidden h-11 px-3 bg-[#21201d] border-b border-[#3a3733] flex items-center justify-between gap-2 shrink-0 sticky top-0 z-30">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-6 h-6 rounded bg-[#81b64c] flex items-center justify-center shrink-0">
+              <img src="/pieces/wN.svg" alt="" className="w-4 h-4" />
+            </div>
+            <span className="font-display font-extrabold text-sm text-white whitespace-nowrap">
+              Chess<span className="text-[#81b64c]">Review</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={account?.connected ? handleManualSync : () => setConnectOpen(true)}
+              className="p-1.5 rounded-md text-[#c7c4be] hover:bg-[#33302c]"
+              title={account?.connected ? `Sync ${account.username}` : 'Connect Chess.com'}
+            >
+              {account?.connected ? (
+                <RefreshCw size={15} className={syncingNow || account.syncing ? 'animate-spin text-[#81b64c]' : 'text-[#81b64c]'} />
+              ) : (
+                <Link2 size={15} className="text-[#81b64c]" />
+              )}
+            </button>
             <button
               onClick={() => {
-                setActiveTab('mygames');
-                setConnectOpen(true);
+                const keys = Object.keys(BOARD_THEMES);
+                setThemeKey(keys[(keys.indexOf(themeKey) + 1) % keys.length]);
               }}
-              className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold bg-[#2b2926] border border-[#3f3c37] text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="p-1.5 rounded-md text-[#c7c4be] hover:bg-[#33302c]"
+              title="Switch board theme"
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${account.settings?.autoSync ? 'bg-[#81b64c]' : 'bg-[#6e6b65]'}`} />
-              <span className="max-w-[90px] truncate">{account.username}</span>
+              <Palette size={15} />
             </button>
-          ) : (
             <button
-              onClick={() => setConnectOpen(true)}
-              className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold bg-[#2b2926] border border-[#3f3c37] text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+              onClick={() => setSoundOn((v) => !v)}
+              className="p-1.5 rounded-md text-[#c7c4be] hover:bg-[#33302c]"
+              title={soundOn ? 'Mute' : 'Unmute'}
             >
-              <Link2 size={12} className="text-[#81b64c]" />
-              Chess.com
+              {soundOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
             </button>
-          )}
-          <button
-            onClick={handleManualSync}
-            disabled={syncingNow || account.syncing}
-            className="p-1.5 rounded-md bg-[#2b2926] border border-[#3f3c37] text-[#c7c4be] shrink-0"
-            title="Sync now"
-          >
-            <RefreshCw size={13} className={syncingNow || account.syncing ? 'animate-spin text-[#81b64c]' : ''} />
-          </button>
-          <button
-            onClick={() => {
-              const keys = Object.keys(BOARD_THEMES);
-              const next = keys[(keys.indexOf(themeKey) + 1) % keys.length];
-              setThemeKey(next);
-            }}
-            className="p-1.5 rounded-md bg-[#2b2926] border border-[#3f3c37] text-[#c7c4be] shrink-0 ml-auto"
-            title="Cycle board theme"
-          >
-            <Palette size={13} />
-          </button>
-          <button
-            onClick={() => setSoundOn((v) => !v)}
-            className="p-1.5 rounded-md bg-[#2b2926] border border-[#3f3c37] text-[#c7c4be] shrink-0"
-            title={soundOn ? 'Mute sound' : 'Enable sound'}
-          >
-            {soundOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
-          </button>
-        </div>
-      </header>
+            <button
+              onClick={() => setImportOpen(true)}
+              className="cc-btn-primary px-2 py-1 rounded text-[11px] flex items-center gap-1 ml-0.5 whitespace-nowrap"
+            >
+              <Plus size={13} />
+              Import
+            </button>
+            <button
+              onClick={() => setAuthOpen(true)}
+              className="p-1 rounded-md border border-[#3f3c37] bg-[#2b2926] ml-0.5"
+              title={authUser ? authUser.email : 'Sign In'}
+            >
+              {authUser ? (
+                <span className="w-5 h-5 rounded-full bg-[#81b64c] text-white text-[10px] font-extrabold flex items-center justify-center">
+                  {(authUser.displayName || authUser.email || '?')[0].toUpperCase()}
+                </span>
+              ) : (
+                <User size={15} className="text-[#81b64c]" />
+              )}
+            </button>
+          </div>
+        </header>
 
       {/* Progress / Error banners */}
       {analyzing && (
@@ -1308,10 +1221,10 @@ export default function App() {
           }}
         />
       ) : (
-      <main className="flex-1 max-w-[1280px] w-full mx-auto p-2 sm:p-3 lg:py-2.5 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px] gap-3 items-start">
-        {/* LEFT COLUMN: Eval Bar + Board + Player Bars + Controls — sized to fit cleanly in one viewport frame */}
+      <main className="flex-1 max-w-[1260px] w-full mx-auto p-2 sm:p-3 lg:py-2.5 lg:px-4 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_410px] gap-3 lg:gap-4 items-start">
+        {/* LEFT COLUMN: Eval Bar + Board + Player Bars + Controls — fits cleanly in one frame! */}
         <div className="flex flex-col items-center w-full">
-          <div className="w-full max-w-[min(100%,540px)] lg:max-w-[min(100%,calc(100vh-195px),560px)] flex gap-1.5 sm:gap-2">
+          <div className="w-full max-w-[min(100%,540px)] lg:max-w-[min(100%,calc(100vh-145px),600px)] flex gap-1.5 sm:gap-2">
             {/* Eval Bar aligned with board height */}
             <div className="flex flex-col">
               <div className="h-[40px] shrink-0" />
@@ -1358,7 +1271,7 @@ export default function App() {
           </div>
 
           {/* Transport / Action Controls */}
-          <div className="w-full max-w-[min(100%,540px)] lg:max-w-[min(100%,calc(100vh-195px),560px)] mt-1 pl-6 sm:pl-9 flex items-center justify-between gap-2">
+          <div className="w-full max-w-[min(100%,540px)] lg:max-w-[min(100%,calc(100vh-145px),600px)] mt-1 pl-6 sm:pl-9 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1">
               <button
                 onClick={() => goToPly(0)}
@@ -1454,7 +1367,7 @@ export default function App() {
 
           {/* Quick empty-state prompt */}
           {!analysis && !analyzing && (
-            <div className="w-full max-w-[min(100%,540px)] lg:max-w-[min(100%,calc(100vh-195px),560px)] mt-2.5 pl-6 sm:pl-9">
+            <div className="w-full max-w-[min(100%,540px)] lg:max-w-[min(100%,calc(100vh-145px),600px)] mt-2.5 pl-6 sm:pl-9">
               <div className="rounded-xl bg-[#262421] border border-[#3d3a35] p-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="font-display font-bold text-sm text-white">
@@ -1487,8 +1400,8 @@ export default function App() {
           )}
         </div>
 
-        {/* RIGHT COLUMN: Eval Graph + Coach Card + Tabbed Panel */}
-        <aside className="w-full rounded-xl bg-[#262421] border border-[#3d3a35] shadow-2xl overflow-hidden flex flex-col lg:max-h-[calc(100vh-80px)]">
+        {/* RIGHT COLUMN: Chess.com-style full-height Game Review panel with pinned bottom controls */}
+        <aside className="w-full rounded-xl bg-[#262421] border border-[#3d3a35] shadow-2xl overflow-hidden flex flex-col lg:h-[calc(100vh-20px)] lg:sticky lg:top-2.5">
           {/* Tabs */}
           <div className="grid grid-cols-5 bg-[#21201d] border-b border-[#3d3a35] shrink-0">
             {[
@@ -1637,9 +1550,76 @@ export default function App() {
               />
             )}
           </div>
+
+          {/* Chess.com-style pinned bottom Game Review footer (desktop) */}
+          {analysis && activeTab !== 'mygames' && activeTab !== 'history' && (
+            <div className="hidden lg:flex items-center gap-1.5 p-2.5 bg-[#21201d] border-t border-[#3a3733] shrink-0">
+              <button
+                onClick={() => goToPly(currentPly - 1)}
+                disabled={currentPly === 0}
+                className="cc-btn-secondary py-2 px-3 rounded-lg disabled:opacity-40"
+                title="Previous move"
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                onClick={() => {
+                  if (activeTab === 'review') setActiveTab('moves');
+                  if (currentPly < moves.length) goToPly(currentPly + 1);
+                  else goToPly(0);
+                }}
+                className="cc-btn-primary flex-1 py-2 rounded-lg text-sm flex items-center justify-center gap-1.5"
+              >
+                {currentPly === 0 ? 'Start Review' : currentPly < moves.length ? 'Next Move' : 'Replay Game'}
+                <ChevronRight size={15} />
+              </button>
+              <button
+                onClick={() => goToPly(moves.length)}
+                disabled={currentPly >= moves.length}
+                className="cc-btn-secondary py-2 px-3 rounded-lg disabled:opacity-40"
+                title="Last move"
+              >
+                <ChevronLast size={16} />
+              </button>
+            </div>
+          )}
         </aside>
       </main>
       )}
+      </div>
+
+      {/* ===== MOBILE CHESS.COM-STYLE FIXED BOTTOM NAVIGATION BAR ===== */}
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-[#21201d] border-t border-[#3a3733] grid grid-cols-5 select-none">
+        {[
+          { id: 'review', label: 'Review', icon: Award, color: '#81b64c' },
+          { id: 'games', label: 'Games', icon: Gamepad2, color: '#e8e6e3', badge: account?.newCount || 0 },
+          { id: 'puzzles', label: 'Puzzles', icon: Puzzle, color: '#9dd463', badge: duePuzzlesCount },
+          { id: 'stats', label: 'Stats', icon: BarChart3, color: '#5c8bb0' },
+          { id: 'daily', label: 'Daily', icon: Sun, color: '#f7c631' },
+        ].map((item) => {
+          const isActive = activeNav === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => selectNav(item.id)}
+              className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                isActive ? 'text-white' : 'text-[#8d8a84]'
+              }`}
+            >
+              {isActive && (
+                <span className="absolute top-0 left-3 right-3 h-[2px] rounded-b bg-[#81b64c]" />
+              )}
+              <item.icon size={19} style={{ color: isActive ? item.color : undefined }} />
+              <span className="text-[10px] font-bold leading-none">{item.label}</span>
+              {item.badge > 0 && (
+                <span className="absolute top-1.5 right-[22%] min-w-[15px] h-3.5 px-1 rounded-full bg-[#81b64c] text-white text-[8px] font-extrabold flex items-center justify-center">
+                  {item.badge > 99 ? '99+' : item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
       <ImportModal
         open={importOpen}

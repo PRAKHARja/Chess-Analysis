@@ -88,52 +88,100 @@ def net_material(board: chess.Board, color: chess.Color) -> int:
     return material_balance(board, color) - material_balance(board, not color)
 
 
+def _see_loss_for_mover(board_after: chess.Board, target_sq: int, opp_color: chess.Color) -> int:
+    """
+    How many pawns of material the opponent can legally gain by initiating captures on `target_sq`.
+    Checks true legal captures (ignoring pinned pieces!).
+    """
+    legal_caps = [m for m in board_after.legal_moves if m.to_square == target_sq]
+    if not legal_caps:
+        return 0
+    piece = board_after.piece_at(target_sq)
+    if not piece or piece.color == opp_color:
+        return 0
+    target_val = PIECE_VALUES.get(piece.piece_type, 0)
+    mover_color = not opp_color
+
+    best_opp_gain = 0
+    for mv in legal_caps:
+        att = board_after.piece_at(mv.from_square)
+        if not att:
+            continue
+        att_val = 100 if att.piece_type == chess.KING else PIECE_VALUES.get(att.piece_type, 9)
+        sim = board_after.copy(stack=False)
+        sim.push(mv)
+        recaps = [rm for rm in sim.legal_moves if rm.to_square == target_sq]
+        if not recaps:
+            # Completely hanging / free piece!
+            best_opp_gain = max(best_opp_gain, target_val)
+        else:
+            # If opponent captures with a cheaper piece (e.g. pawn/knight taking rook/queen)
+            if att_val < target_val:
+                best_opp_gain = max(best_opp_gain, target_val - att_val)
+            elif att.piece_type == chess.KING:
+                # King cannot capture if target is defended (already filtered by legal_moves!)
+                best_opp_gain = max(best_opp_gain, target_val)
+            elif att_val == target_val:
+                # Check if mover can only recapture by losing material? Treat as equal trade (0 gain)
+                best_opp_gain = max(best_opp_gain, 0)
+    return best_opp_gain
+
+
 def is_piece_sacrifice(
     board_before: chess.Board,
     move: chess.Move,
     mover_color: chess.Color,
     after_pv_uci: List[str],
-) -> Tuple[bool, Optional[str]]:
+    is_forcing_mate: bool = False,
+) -> Tuple[bool, Optional[str], Optional[str]]:
     """
-    Detect a genuine Chess.com-style sacrifice:
-    Either the moved piece (N/B/R/Q) lands on a square where the opponent can win it
-    for less material, OR the move intentionally leaves another valuable piece hanging
-    and the engine confirms it's sound.
+    Upgraded Chess.com-style sacrifice detector with legal-move SEE validation.
+    Returns (is_sacrifice, sacrificed_piece_name, sacrifice_type).
     """
     piece = board_before.piece_at(move.from_square)
     if not piece or piece.color != mover_color:
-        return False, None
+        return False, None, None
 
-    if board_before.is_capture(move):
-        captured = board_before.piece_at(move.to_square)
-        captured_val = PIECE_VALUES.get(captured.piece_type, 0) if captured else 1
-    else:
-        captured_val = 0
+    moved_val = PIECE_VALUES.get(piece.piece_type, 0)
+    captured = board_before.piece_at(move.to_square) if board_before.is_capture(move) else None
+    captured_val = PIECE_VALUES.get(captured.piece_type, 0) if captured else (1 if board_before.is_en_passant(move) else 0)
 
     after = board_before.copy(stack=False)
     after.push(move)
-
     opp = not mover_color
-    moved_val = PIECE_VALUES.get(piece.piece_type, 0)
-    # 1) Moved piece itself sacrificed (knight/bishop/rook/queen)
-    if moved_val >= 3 and moved_val - captured_val >= 2:
-        attackers = after.attackers(opp, move.to_square)
-        if attackers:
-            cheapest_attacker = min(
-                PIECE_VALUES.get(after.piece_at(sq).piece_type, 9)
-                for sq in attackers
-                if after.piece_at(sq) is not None
-            )
-            defenders = after.attackers(mover_color, move.to_square)
-            if cheapest_attacker < moved_val or not defenders:
-                # Verify it wasn't just forced trade where best line doesn't recapture easily
-                return True, chess.piece_name(piece.piece_type)
 
-    # 2) Check if the engine's top follow-up actually drops material (quiet sacrifice)
-    if len(after_pv_uci) >= 1:
+    # 1) Direct sacrifice of the moved piece (verified LEGAL capture gain for opponent!)
+    if moved_val >= 3:
+        opp_gain = _see_loss_for_mover(after, move.to_square, opp)
+        net_sac = opp_gain - captured_val
+        # Queen/Rook sacrifice, Bishop/Knight sacrifice onto attacked square,
+        # or classic minor-piece-for-pawns tactical sacrifice (e.g. Morphy's 10. Nxb5!!)
+        if (
+            net_sac >= 2
+            or (moved_val == 9 and opp_gain >= 5)
+            or (moved_val == 3 and captured_val == 1 and opp_gain >= 2)
+            or (is_forcing_mate and opp_gain >= 3)
+        ):
+            p_name = chess.piece_name(piece.piece_type)
+            if is_forcing_mate:
+                sac_type = "mate_sacrifice"
+            elif piece.piece_type == chess.QUEEN:
+                sac_type = "queen_sacrifice"
+            elif piece.piece_type in (chess.BISHOP, chess.KNIGHT) and move.to_square in (chess.H7, chess.H2, chess.F7, chess.F2, chess.G7, chess.G2):
+                sac_type = "greek_gift"
+            elif piece.piece_type == chess.ROOK and captured and captured.piece_type in (chess.KNIGHT, chess.BISHOP):
+                sac_type = "exchange_sacrifice"
+            elif after.is_check():
+                sac_type = "deflection"
+            else:
+                sac_type = "piece_sacrifice"
+            return True, p_name, sac_type
+
+    # 2) Quiet / leaving-another-piece-hanging sacrifice (e.g. sacrificing a knight while attacking)
+    if len(after_pv_uci) >= 1 and not is_forcing_mate:
         sim = after.copy(stack=False)
         mat_now = net_material(sim, mover_color)
-        for uci in after_pv_uci[:3]:
+        for uci in after_pv_uci[:4]:
             try:
                 m = chess.Move.from_uci(uci)
                 if m in sim.legal_moves:
@@ -142,9 +190,20 @@ def is_piece_sacrifice(
                 break
         mat_later = net_material(sim, mover_color)
         if mat_now - mat_later >= 2:
-            return True, "material"
+            # Verify opponent's first reply in PV actually wins material
+            try:
+                first_reply = chess.Move.from_uci(after_pv_uci[0])
+                if first_reply in after.legal_moves and after.is_capture(first_reply):
+                    cap_p = after.piece_at(first_reply.to_square)
+                    if cap_p and PIECE_VALUES.get(cap_p.piece_type, 0) >= 3:
+                        if cap_p.piece_type == chess.ROOK and piece.piece_type != chess.ROOK:
+                            return True, "rook", "exchange_sacrifice"
+                        return True, chess.piece_name(cap_p.piece_type), "deflection"
+            except ValueError:
+                pass
+            return True, "material", "piece_sacrifice"
 
-    # 3) Check if another valuable piece (minor/rook/queen) was left en prise intentionally
+    # 3) Intentional en-prise sacrifice of another valuable piece (only if NOT already hanging before!)
     for sq in chess.SQUARES:
         if sq == move.to_square:
             continue
@@ -154,25 +213,19 @@ def is_piece_sacrifice(
         val = PIECE_VALUES.get(p.piece_type, 0)
         if val < 3:
             continue
-        # Was it already hanging before?
+        opp_gain_before = _see_loss_for_mover(board_before, sq, opp) if board_before.turn == opp else 0
+        # Check if piece was undefended/attacked before move
         was_attacked = bool(board_before.attackers(opp, sq))
         was_defended = bool(board_before.attackers(mover_color, sq))
-        now_attackers = after.attackers(opp, sq)
-        now_defenders = after.attackers(mover_color, sq)
-        if not now_attackers:
-            continue
-        cheapest_now = min(
-            PIECE_VALUES.get(after.piece_at(a).piece_type, 9)
-            for a in now_attackers
-            if after.piece_at(a) is not None
-        )
-        newly_en_prise = (not now_defenders and (not was_attacked or was_defended)) or (
-            cheapest_now < val and not was_attacked
-        )
-        if newly_en_prise:
-            return True, chess.piece_name(p.piece_type)
+        opp_gain_after = _see_loss_for_mover(after, sq, opp)
+        if opp_gain_after >= 3 and (not was_attacked or was_defended or opp_gain_after > opp_gain_before):
+            p_name = chess.piece_name(p.piece_type)
+            sac_type = "queen_sacrifice" if p.piece_type == chess.QUEEN else "deflection"
+            if is_forcing_mate:
+                sac_type = "mate_sacrifice"
+            return True, p_name, sac_type
 
-    return False, None
+    return False, None, None
 
 
 def classify_move(
@@ -198,13 +251,11 @@ def classify_move(
     cp_loss = max(0.0, cp_before - cp_after)
     accuracy = move_accuracy_from_loss(win_loss)
 
-    # Check if move delivers checkmate
     board_after = board_before.copy(stack=False)
     board_after.push(move)
     is_checkmate = board_after.is_checkmate()
     is_forced_move = legal_count == 1
 
-    # Check if mover blundered into checkmate or lost a forced mate
     allowed_mate = (
         score_after["type"] == "mate"
         and score_after["mate"] is not None
@@ -215,6 +266,12 @@ def classify_move(
         and score_before["mate"] is not None
         and ((mover_is_white and score_before["mate"] > 0) or (not mover_is_white and score_before["mate"] < 0))
     )
+    found_mate = (
+        score_after["type"] == "mate"
+        and score_after["mate"] is not None
+        and abs(score_after["mate"]) <= 5
+        and ((mover_is_white and score_after["mate"] > 0) or (not mover_is_white and score_after["mate"] < 0))
+    )
     was_already_getting_mated = (
         score_before["type"] == "mate"
         and score_before["mate"] is not None
@@ -223,29 +280,35 @@ def classify_move(
 
     sacrificed = False
     sac_piece: Optional[str] = None
+    sac_type: Optional[str] = None
     if not is_book and not is_forced_move and not is_checkmate:
-        sacrificed, sac_piece = is_piece_sacrifice(
-            board_before, move, board_before.turn, after_pv_uci
+        sacrificed, sac_piece, sac_type = is_piece_sacrifice(
+            board_before, move, board_before.turn, after_pv_uci, is_forcing_mate=found_mate
         )
 
-    # Gap between #1 and #2 move in win%
     gap_over_second = (win_before - second_best_win) if second_best_win is not None else 0.0
 
-    # Classification hierarchy modeled closely on Chess.com Game Review
+    # Upgraded Chess.com-authentic Brilliant rules:
+    # 1) Mate-forcing piece sacrifice (e.g. Morphy's 16. Qb8+!!) -> ALWAYS Brilliant!
+    is_mate_brilliant = sacrificed and found_mate and (is_best or win_loss <= 1.0)
+    # 2) Positional/tactical sacrifice: sound, best/near-best, not already trivially winning,
+    #    and genuinely stronger than boring alternatives (or maintains a strong attack).
+    is_sound_brilliant = (
+        sacrificed
+        and win_loss <= 3.0
+        and win_before < 91.5
+        and win_after >= 44.0
+        and (is_best or win_loss <= 1.5)
+        and (gap_over_second >= 3.0 or win_after >= 58.0 or sac_type in ("greek_gift", "exchange_sacrifice", "queen_sacrifice"))
+    )
+
     if is_book and win_loss <= 12.0:
         classification = "book"
     elif is_forced_move:
         classification = "forced"
     elif is_checkmate:
         classification = "best"
-    elif (
-        sacrificed
-        and win_loss <= 3.5
-        and win_before < 93.0
-        and win_after >= 46.0
-        and (is_best or win_loss <= 2.0)
-        and (gap_over_second >= 4.0 or win_after >= 60.0)
-    ):
+    elif is_mate_brilliant or is_sound_brilliant:
         classification = "brilliant"
     elif (
         (is_best or win_loss <= 1.2)
@@ -294,6 +357,7 @@ def classify_move(
         "gapOverSecond": round(gap_over_second, 1),
         "isSacrifice": sacrificed,
         "sacrificedPiece": sac_piece,
+        "sacrificeType": sac_type,
         "isForced": is_forced_move,
     }
 

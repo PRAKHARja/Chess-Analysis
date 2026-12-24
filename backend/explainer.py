@@ -293,6 +293,7 @@ def explain_move(
     ply: int,
     opening_name: str,
     threat_san: Optional[str] = None,
+    sacrifice_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Generate rich Chess.com Coach-style commentary explaining:
@@ -456,10 +457,21 @@ def explain_move(
         why_best = f"{san} was the only legal move available on the board."
     elif classification == "brilliant":
         sac_txt = sacrificed_piece or "a piece"
+        sac_labels = {
+            "mate_sacrifice": ("Mate Sacrifice", f"Incredible! {side_name} sacrifices the {sac_txt} to force checkmate!"),
+            "queen_sacrifice": ("Queen Sacrifice", f"Stunning! {side_name} sacrifices the queen for a crushing attack!"),
+            "greek_gift": ("King Attack Sacrifice", f"Classic Greek Gift! {side_name} sacrifices the {sac_txt} to rip open the enemy king!"),
+            "exchange_sacrifice": ("Exchange Sacrifice", f"Bravely sacrifices the exchange ({sac_txt} for a minor piece) for overwhelming compensation!"),
+            "deflection": ("Deflection Sacrifice", f"Tactical gem! {side_name} offers the {sac_txt} to deflect the opponent's defender!"),
+        }
+        sac_tag, sac_summary = sac_labels.get(
+            sacrifice_type or "",
+            ("Sacrifice", f"What a find! {side_name} sacrifices the {sac_txt} for a winning attack or huge compensation."),
+        )
         headline = f"{san}!! — Brilliant move!"
-        summary = f"What a find! {side_name} sacrifices the {sac_txt} for a winning attack or huge compensation."
+        summary = sac_summary
         tags.append("Brilliant")
-        tags.append("Sacrifice")
+        tags.append(sac_tag)
         if played_fork:
             reasons.append(played_fork)
             tags.append("Fork")
@@ -472,7 +484,11 @@ def explain_move(
         if played_skewer:
             reasons.append(played_skewer)
             tags.append("Skewer")
-        reasons.append(f"Although it offers up {sac_txt}, Stockfish confirms {side_name} keeps a strong position ({eval_after_disp}).")
+        if sacrifice_type == "mate_sacrifice" and score_after.get("mate"):
+            m_n = abs(score_after["mate"])
+            reasons.append(f"If accepted, {side_name} forces checkmate in {m_n} move{'s' if m_n != 1 else ''}!")
+        else:
+            reasons.append(f"Although it offers up the {sac_txt}, Stockfish confirms {side_name} keeps a strong position ({eval_after_disp}).")
         pv_preview = " ".join(best_pv_sans[:5])
         why_best = (
             f"{san} sacrifices material to break open the position and seize a decisive initiative"

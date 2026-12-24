@@ -217,8 +217,14 @@ export default function CoachCard({
     }
   };
 
+  const isBrilliant = cls === 'brilliant';
+
   return (
-    <div className="rounded-lg bg-[#21201d] border border-[#3d3a35] p-3.5 animate-fade-in-up">
+    <div
+      className={`rounded-lg bg-[#21201d] border border-[#3d3a35] p-3.5 animate-fade-in-up ${
+        isBrilliant ? 'brilliant-card-glow bg-gradient-to-br from-[#162928] to-[#21201d]' : ''
+      }`}
+    >
       {/* Header row with badge & eval */}
       <div className="flex items-start gap-3">
         <div className="relative shrink-0 mt-0.5">
